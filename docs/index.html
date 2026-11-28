@@ -224,7 +224,7 @@ function render(){
   gs.sort(by[sort]);
   const maxW = Math.max(100, ...GROUPS.map(g => g.r), ...GROUPS.map(g => g.w));
   const el = document.getElementById("grid");
-  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Install the free tester, run a full test on any SD card you own, and press <b>Create</b>.<br><br><a class="btn pri" href="#join">Add the first card</a></div>`; return; }
+  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Run a full test on any SD card you own, right in your browser or with the free app, then press <strong>Create</strong> to share it.<br><br><a class="btn pri" href="test.html">🧪 Test the first card</a> <a class="btn" href="#join">⬇ Get the app</a></div>`; return; }
   if (!gs.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing matches.</b>Try another search, or test that card and add it!</div>`; return; }
   el.innerHTML = gs.map((g, i) => { const [cls, txt] = status(g); return `
     <div class="cm" data-k="${esc(g.key)}">
