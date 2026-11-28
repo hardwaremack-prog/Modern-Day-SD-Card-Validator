@@ -36,6 +36,9 @@ def validate(p, db, user):
                     "Please share again straight from the app without editing.")
     if not (p.get("full_test") is True and p.get("mode") == "full"):
         errs.append("Only FULL bit-by-bit tests are accepted (quick tests can miss fake cards).")
+    if not (p.get("source") == "raw" and p.get("destructive") is True):
+        errs.append("Only DESTRUCTIVE whole-card tests are accepted. In the app, tick '⚠ Destructive full-card test' "
+                    "and test the card again. It wipes the card and checks every bit.")
     for k in NUM_FIELDS:
         if not isinstance(p.get(k), (int, float)) or isinstance(p.get(k), bool) or p[k] < 0:
             errs.append(f"Field '{k}' is missing or not a number.")
@@ -87,6 +90,7 @@ def clean(p):
     for k in NUM_FIELDS:
         out[k] = p[k]
     out["fake"] = bool(p["fake"])
+    out["destructive"] = bool(p.get("destructive"))
     out["score"] = p.get("score") if isinstance(p.get("score"), int) else None
     out["color"] = p["color"]
     return out
@@ -119,7 +123,7 @@ def main():
     if errs:
         status = "rejected"
         msg = ("❌ **Not added to the community database.**\n\n" + "\n".join(f"- {e}" for e in errs)
-               + "\n\nOnly unedited results from a *full bit-by-bit test* in Modern Day SD Card Validator are accepted.")
+               + "\n\nOnly unedited results from a *destructive whole-card test* in Modern Day SD Card Validator are accepted.")
     else:
         status = "ok"
         entry = clean(payload)
