@@ -1,0 +1,2000 @@
+#!/usr/bin/env python3
+"""
+Modern Day SD Card Validator - SD card durability tester & card catalog
+=======================================================================
+Fills a card's free space with unique test data, reads every bit back and
+compares it. Measures write/read speed, 4K random IOPS (A1/A2), finds fake
+capacity cards, then saves the result to a card catalog (SQLite) together
+with a photo / generated picture of the card and a full HTML report.
+
+Runs on Windows 10/11 and Raspberry Pi OS / Linux.  Python 3.9+.
+Pillow (pip install pillow) is used for the card pictures.
+Non-destructive: only writes test files into free space, your files stay.
+"""
+import os, sys, time, json, struct, random, threading, queue, sqlite3, shutil, platform
+import math, base64, csv, html, errno, mmap, webbrowser, datetime, subprocess, traceback, hashlib, uuid, urllib.parse
+
+try:
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox, colorchooser
+except Exception:  # engine/selftest still work without Tk
+    tk = None
+
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageTk, ImageOps
+    HAVE_PIL = True
+except Exception:
+    HAVE_PIL = False
+
+APP = "Modern Day SD Card Validator"
+VERSION = "1.1"
+COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
+COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
+MiB = 1024 * 1024
+CHUNK = MiB                    # unit of writing/verifying
+FILE_CHUNKS = 1024             # 1 GiB per test file (FAT32 safe)
+RESERVE = 4 * MiB              # leave a little room for file system metadata
+MAGIC = b"MDSDVAL1"
+HDR = struct.Struct("<8sQQ")   # magic, session, chunk index -> catches address wrap
+TEST_DIR = "SDValidator_Test"
+IS_WIN = os.name == "nt"
+ZERO_CHUNK = bytes(CHUNK)
+FF_CHUNK = b"\xff" * CHUNK
+
+HOME = os.path.expanduser("~")
+CATALOG_DIR = os.path.join(HOME, "SDCardCatalog")
+DB_PATH = os.path.join(CATALOG_DIR, "catalog.db")
+PHOTO_DIR = os.path.join(CATALOG_DIR, "photos")
+REPORT_DIR = os.path.join(CATALOG_DIR, "reports")
+SETTINGS_PATH = os.path.join(CATALOG_DIR, "settings.json")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_settings(d):
+    try:
+        os.makedirs(CATALOG_DIR, exist_ok=True)
+        with open(SETTINGS_PATH, "w") as f:
+            json.dump(d, f, indent=1)
+    except Exception:
+        pass
+
+# --------------------------------------------------------------------------
+# Test pattern
+# --------------------------------------------------------------------------
+def chunk_data(session, idx):
+    """Deterministic, unique 1 MiB block. Header holds its own address."""
+    r = random.Random((session << 32) | idx)
+    return HDR.pack(MAGIC, session, idx) + r.randbytes(CHUNK - HDR.size)
+
+
+def bit_errors(a, b):
+    if len(a) != len(b):
+        n = max(len(a), len(b))
+        a = a.ljust(n, b"\0"); b = b.ljust(n, b"\0")
+    x = int.from_bytes(a, "little") ^ int.from_bytes(b, "little")
+    return x.bit_count() if hasattr(x, "bit_count") else bin(x).count("1")
+
+
+def is_disk_full(e):
+    return getattr(e, "errno", None) in (errno.ENOSPC, getattr(errno, "EFBIG", -1)) or \
+        getattr(e, "winerror", None) in (112, 39)
+
+# --------------------------------------------------------------------------
+# Unbuffered file I/O (so we measure the CARD, not the RAM cache)
+# --------------------------------------------------------------------------
+if IS_WIN:
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    GENERIC_READ, GENERIC_WRITE = 0x80000000, 0x40000000
+    SHARE_RW = 1 | 2
+    CREATE_ALWAYS, OPEN_EXISTING = 2, 3
+    NO_BUFFERING, WRITE_THROUGH = 0x20000000, 0x80000000
+    INVALID_HANDLE = ctypes.c_void_p(-1).value
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    _rw_args = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    k32.ReadFile.argtypes = _rw_args
+    k32.WriteFile.argtypes = _rw_args
+    k32.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.c_void_p, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.FlushFileBuffers.argtypes = [wintypes.HANDLE]
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+    k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+    k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+    k32.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                                          ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+                                          ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR, wintypes.DWORD]
+
+    class RawFile:
+        """CreateFile with FILE_FLAG_NO_BUFFERING | WRITE_THROUGH and an aligned buffer."""
+        def __init__(self, path, mode, direct=True):
+            self.direct = direct
+            flags = 0x80 | ((NO_BUFFERING | WRITE_THROUGH) if direct else 0)
+            if mode == "w":
+                acc, disp = GENERIC_READ | GENERIC_WRITE, CREATE_ALWAYS
+            elif mode == "rw":
+                acc, disp = GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING
+            else:
+                acc, disp = GENERIC_READ, OPEN_EXISTING
+            h = k32.CreateFileW(path, acc, SHARE_RW, None, disp, flags, None)
+            if not h or h == INVALID_HANDLE:
+                raise ctypes.WinError(ctypes.get_last_error())
+            self.h = h
+            self.buf = k32.VirtualAlloc(None, CHUNK, 0x3000, 0x04)
+
+        def _err(self):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        def write(self, data):
+            n = len(data)
+            ctypes.memmove(self.buf, data, n)
+            done = wintypes.DWORD(0)
+            if not k32.WriteFile(self.h, self.buf, n, ctypes.byref(done), None):
+                self._err()
+            if done.value != n:
+                raise OSError(errno.ENOSPC, "short write")
+
+        def read(self, n=CHUNK):
+            done = wintypes.DWORD(0)
+            if not k32.ReadFile(self.h, self.buf, n, ctypes.byref(done), None):
+                self._err()
+            return ctypes.string_at(self.buf, done.value)
+
+        def seek(self, off):
+            if not k32.SetFilePointerEx(self.h, off, None, 0):
+                self._err()
+
+        def pread(self, off, n):
+            self.seek(off); return self.read(n)
+
+        def pwrite(self, off, data):
+            self.seek(off); self.write(data)
+
+        def sync(self):
+            k32.FlushFileBuffers(self.h)
+
+        def close(self):
+            if self.h:
+                k32.CloseHandle(self.h); self.h = None
+            if self.buf:
+                k32.VirtualFree(self.buf, 0, 0x8000); self.buf = None
+else:
+    import fcntl
+
+    class RawFile:
+        """O_DIRECT with page-aligned mmap buffers; falls back to fsync + fadvise."""
+        def __init__(self, path, mode, direct=True):
+            if mode == "w":
+                flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC
+            elif mode == "rw":
+                flags = os.O_RDWR
+            else:
+                flags = os.O_RDONLY
+            self.direct = False
+            fd = None
+            if direct and hasattr(os, "O_DIRECT"):
+                try:
+                    fd = os.open(path, flags | os.O_DIRECT, 0o644)
+                    self.direct = True
+                except OSError:
+                    fd = None
+            if fd is None:
+                fd = os.open(path, flags, 0o644)
+            self.fd = fd
+            self.big = mmap.mmap(-1, CHUNK)
+            self.small = mmap.mmap(-1, 4096)
+            if not self.direct:
+                self._drop_cache()
+
+        def _drop_cache(self):
+            try:
+                os.posix_fadvise(self.fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            except Exception:
+                pass
+
+        def _undirect(self):
+            try:
+                fl = fcntl.fcntl(self.fd, fcntl.F_GETFL)
+                fcntl.fcntl(self.fd, fcntl.F_SETFL, fl & ~os.O_DIRECT)
+            except Exception:
+                pass
+            self.direct = False
+
+        def _buf(self, n):
+            return self.big if n == CHUNK else self.small
+
+        def write(self, data):
+            n = len(data)
+            if self.direct and n in (CHUNK, 4096):
+                b = self._buf(n); b.seek(0); b.write(data)
+                try:
+                    w = os.write(self.fd, b)
+                except OSError as e:
+                    if e.errno != errno.EINVAL:
+                        raise
+                    self._undirect(); w = os.write(self.fd, data)
+            else:
+                w = os.write(self.fd, data)
+            if w != n:
+                raise OSError(errno.ENOSPC, "short write")
+
+        def read(self, n=CHUNK):
+            if self.direct and n in (CHUNK, 4096):
+                b = self._buf(n)
+                try:
+                    got = os.readv(self.fd, [b])
+                    return b[:got]
+                except OSError as e:
+                    if e.errno != errno.EINVAL:
+                        raise
+                    self._undirect()
+            return os.read(self.fd, n)
+
+        def seek(self, off):
+            os.lseek(self.fd, off, os.SEEK_SET)
+
+        def pread(self, off, n):
+            if self.direct and n == 4096:
+                got = os.preadv(self.fd, [self.small], off)
+                return self.small[:got]
+            return os.pread(self.fd, n, off)
+
+        def pwrite(self, off, data):
+            if self.direct and len(data) == 4096:
+                self.small.seek(0); self.small.write(data)
+                os.pwritev(self.fd, [self.small], off)
+            else:
+                os.pwrite(self.fd, data, off)
+                if not self.direct:
+                    os.fsync(self.fd)
+
+        def sync(self):
+            try:
+                os.fsync(self.fd)
+            except OSError:
+                pass
+
+        def close(self):
+            if self.fd is not None:
+                if not self.direct:
+                    self._drop_cache()
+                os.close(self.fd); self.fd = None
+            for b in (self.big, self.small):
+                try:
+                    b.close()
+                except Exception:
+                    pass
+
+# --------------------------------------------------------------------------
+# Drives & card info
+# --------------------------------------------------------------------------
+SD_MANUFACTURERS = {
+    0x01: "Panasonic", 0x02: "Toshiba / Kioxia", 0x03: "SanDisk", 0x09: "ATP", 0x12: "Patriot",
+    0x13: "Micron", 0x1B: "Samsung", 0x1D: "ADATA", 0x27: "Phison (various brands)", 0x28: "Lexar",
+    0x31: "Silicon Power", 0x41: "Kingston", 0x6F: "STEC / budget OEM", 0x74: "Transcend",
+    0x76: "Patriot", 0x82: "Sony", 0x9C: "Angelbird / Hoodman", 0x9F: "Kingston (some)",
+    0xAD: "Longsys / Lexar",
+}
+
+
+def human(n, dec=1):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1000 or u == "TB":
+            return f"{n:.{dec}f} {u}" if u != "B" else f"{int(n)} B"
+        n /= 1000.0
+
+
+def mount_point(path):
+    path = os.path.abspath(path)
+    while not os.path.ismount(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return path
+
+
+def list_drives():
+    """Return list of (display, path). Removable drives first."""
+    out = []
+    if IS_WIN:
+        mask = k32.GetLogicalDrives()
+        sysdrive = os.environ.get("SystemDrive", "C:").upper()
+        rem, fixed = [], []
+        for i in range(26):
+            if not mask & (1 << i):
+                continue
+            root = f"{chr(65 + i)}:\\"
+            t = k32.GetDriveTypeW(root)
+            if t not in (2, 3) or root[:2].upper() == sysdrive:
+                continue
+            try:
+                tot = shutil.disk_usage(root).total
+            except Exception:
+                continue
+            lab = win_volume_info(root).get("fs_label") or "No label"
+            item = (f"{root}  {lab}  ({human(tot)})  {'removable' if t == 2 else 'fixed disk'}", root)
+            (rem if t == 2 else fixed).append(item)
+        out = rem + fixed
+    else:
+        seen = set()
+        try:
+            with open("/proc/mounts") as f:
+                for line in f:
+                    p = line.split()
+                    if len(p) < 3:
+                        continue
+                    dev, mnt, fs = p[0], p[1].replace("\\040", " "), p[2]
+                    if not dev.startswith("/dev/") or mnt in ("/", "/boot", "/boot/firmware", "/home"):
+                        continue
+                    if not (mnt.startswith("/media") or mnt.startswith("/run/media") or mnt.startswith("/mnt")):
+                        continue
+                    if mnt in seen:
+                        continue
+                    seen.add(mnt)
+                    try:
+                        tot = shutil.disk_usage(mnt).total
+                    except Exception:
+                        continue
+                    out.append((f"{mnt}  ({os.path.basename(dev)}, {fs}, {human(tot)})", mnt))
+        except Exception:
+            pass
+    return out
+
+
+def win_volume_info(root):
+    if not IS_WIN:
+        return {}
+    name = ctypes.create_unicode_buffer(261); fsn = ctypes.create_unicode_buffer(261)
+    ser = wintypes.DWORD(); mcl = wintypes.DWORD(); flg = wintypes.DWORD()
+    ok = k32.GetVolumeInformationW(root, name, 261, ctypes.byref(ser), ctypes.byref(mcl),
+                                   ctypes.byref(flg), fsn, 261)
+    if not ok:
+        return {}
+    return {"fs_label": name.value, "fs_type": fsn.value, "volume_serial": f"{ser.value:08X}"}
+
+
+def is_system_disk(path):
+    mp = mount_point(path)
+    if IS_WIN:
+        return mp[:2].upper() == os.environ.get("SystemDrive", "C:").upper()
+    try:
+        d = os.stat(mp).st_dev
+        return d in (os.stat("/").st_dev, os.stat(HOME).st_dev) or mp in ("/", "/boot", "/boot/firmware")
+    except Exception:
+        return True
+
+
+def card_info(path):
+    """Best-effort info about the card behind a folder."""
+    info = {"mount": mount_point(path)}
+    try:
+        du = shutil.disk_usage(path)
+        info["fs_total"], info["fs_free"] = du.total, du.free
+    except Exception:
+        pass
+    if IS_WIN:
+        info.update(win_volume_info(info["mount"][:3]))
+        return info
+    try:
+        dev = None
+        with open("/proc/mounts") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 3 and p[1].replace("\\040", " ") == info["mount"]:
+                    dev, info["fs_type"] = p[0], p[2]
+        if dev:
+            info["device"] = dev
+            try:
+                for lab in os.listdir("/dev/disk/by-label"):
+                    if os.path.realpath(os.path.join("/dev/disk/by-label", lab)) == os.path.realpath(dev):
+                        info["fs_label"] = lab.replace("\\x20", " ")
+            except Exception:
+                pass
+            base = os.path.basename(os.path.realpath(dev))
+            disk = base.rsplit("p", 1)[0] if base.startswith("mmcblk") else base.rstrip("0123456789")
+            sysd = f"/sys/block/{disk}/device"
+            if base.startswith("mmcblk") and os.path.isdir(sysd):
+                for k in ("cid", "name", "manfid", "oemid", "serial", "date", "hwrev", "fwrev", "type"):
+                    try:
+                        with open(os.path.join(sysd, k)) as fh:
+                            info["sd_" + k] = fh.read().strip()
+                    except Exception:
+                        pass
+                try:
+                    mid = int(info.get("sd_manfid", "0"), 16)
+                    info["manufacturer"] = SD_MANUFACTURERS.get(mid, f"Unknown (ID 0x{mid:02X})")
+                except Exception:
+                    pass
+            else:
+                vend = f"/sys/block/{disk}/device/vendor"
+                model = f"/sys/block/{disk}/device/model"
+                for k, pth in (("reader_vendor", vend), ("reader_model", model)):
+                    try:
+                        with open(pth) as fh:
+                            info[k] = fh.read().strip()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return info
+
+
+def card_type_for(gb):
+    if not gb:
+        return "SD"
+    if gb <= 2.1:
+        return "SD"
+    if gb <= 32.5:
+        return "SDHC"
+    if gb <= 2050:
+        return "SDXC"
+    return "SDUC"
+
+# --------------------------------------------------------------------------
+# Ratings & verdict
+# --------------------------------------------------------------------------
+CLAIM_OPTIONS = ["Unknown", "Class 2", "Class 4", "Class 6", "Class 10", "U1", "U3",
+                 "V6", "V10", "V30", "V60", "V90"]
+CLAIM_MIN = {"Class 2": 2, "Class 4": 4, "Class 6": 6, "Class 10": 10, "U1": 10, "U3": 30,
+             "V6": 6, "V10": 10, "V30": 30, "V60": 60, "V90": 90}
+APP_OPTIONS = ["Unknown / none", "A1", "A2"]
+
+
+def speed_rating(mbps):
+    for lim, name in ((90, "V90"), (60, "V60"), (30, "U3 / V30"), (10, "Class 10 / U1 / V10"),
+                      (6, "Class 6 / V6"), (4, "Class 4"), (2, "Class 2")):
+        if mbps >= lim:
+            return name
+    return "Below Class 2"
+
+
+def app_rating(r, w):
+    if r is None or w is None:
+        return "Not tested"
+    if r >= 4000 and w >= 2000:
+        return "A2"
+    if r >= 1500 and w >= 500:
+        return "A1"
+    return "Below A1"
+
+
+def judge(res, meta):
+    """Returns (verdict, grade, score, notes[])"""
+    notes = []
+    labeled = meta.get("labeled_gb") or 0
+    if res["bad_chunks"] > 0:
+        if res.get("fake"):
+            real = res.get("real_capacity", 0)
+            v = f"FAKE CARD - real capacity about {human(real)}"
+            notes.append("Data written past the real capacity was lost or wrapped around to the start "
+                         "of the card. This is the classic counterfeit-capacity card.")
+        else:
+            v = "FAIL - data errors found"
+            notes.append(f"{res['bad_chunks']} MiB came back wrong ({res['bit_errors']:,} flipped bits). "
+                         "Do not trust this card with anything important.")
+        return v, "F", 0, notes
+    if res.get("stopped"):
+        return "INCOMPLETE - test was stopped", "?", None, ["Test was stopped before it finished."]
+    score = 100
+    partial = res["verified_bytes"] < res["fs_free_start"] * 0.95
+    if partial:
+        notes.append(f"Quick test: only {human(res['verified_bytes'])} of {human(res['fs_free_start'])} "
+                     "free space was checked, so a fake capacity card could still slip by.")
+    if labeled:
+        ratio = res["fs_total"] / (labeled * 1e9)
+        if ratio < 0.88:
+            score -= 40
+            notes.append(f"Card shows only {human(res['fs_total'])} but the label says {labeled:g} GB.")
+        elif not partial:
+            notes.append(f"Full capacity verified: {human(res['verified_bytes'])} free space all good.")
+    sus = res["write"]["sustained"]
+    claim = meta.get("claimed_class") or "Unknown"
+    if claim in CLAIM_MIN:
+        need = CLAIM_MIN[claim]
+        if sus < need:
+            r = sus / need
+            score -= 35 if r < 0.5 else 20 if r < 0.8 else 8
+            notes.append(f"Sustained write {sus:.1f} MB/s is below what {claim} promises ({need} MB/s).")
+        else:
+            notes.append(f"Meets its {claim} claim ({sus:.1f} MB/s sustained, needs {need}).")
+    capp = meta.get("claimed_app") or ""
+    if capp in ("A1", "A2") and res.get("iops"):
+        got = res["iops"]["rating"]
+        order = {"Below A1": 0, "A1": 1, "A2": 2}
+        if order.get(got, 0) < order[capp]:
+            score -= 10
+            notes.append(f"Random 4K speed rates {got}, label says {capp} "
+                         "(A2 needs a reader that supports command queuing).")
+    score = max(score, 0)
+    grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D" if score >= 50 else "F"
+    v = "PASS (quick test)" if partial else "PASS - every bit verified"
+    return v, grade, score, notes
+
+# --------------------------------------------------------------------------
+# Test engine (background thread)
+# --------------------------------------------------------------------------
+class TestEngine(threading.Thread):
+    def __init__(self, target, opts, q):
+        super().__init__(daemon=True)
+        self.target, self.opts, self.q = target, opts, q
+        self.stop_ev = threading.Event()
+
+    def emit(self, **kw):
+        self.q.put(kw)
+
+    def stop(self):
+        self.stop_ev.set()
+
+    def run(self):
+        try:
+            res = self._run()
+            self.emit(type="done", result=res)
+        except Exception as e:
+            self.emit(type="error", msg=str(e), tb=traceback.format_exc())
+
+    # ----------------------------------------------------------------------
+    def _run(self):
+        t0 = time.time()
+        work = os.path.join(self.target, TEST_DIR)
+        os.makedirs(work, exist_ok=True)
+        for f in os.listdir(work):
+            if f.startswith("SDT_"):
+                try:
+                    os.remove(os.path.join(work, f))
+                except OSError:
+                    pass
+        du = shutil.disk_usage(self.target)
+        plan = du.free - RESERVE
+        if self.opts.get("limit_bytes"):
+            plan = min(plan, self.opts["limit_bytes"])
+        plan = (plan // CHUNK) * CHUNK
+        if plan < 16 * MiB:
+            raise RuntimeError("Not enough free space on the card to test (need at least 16 MB free).")
+        passes = max(1, int(self.opts.get("passes", 1)))
+        do_iops = self.opts.get("iops", True)
+        self.overall_total = plan * 2 * passes
+        self.overall_done = 0
+        self.emit(type="plan", plan=plan, fs_total=du.total, fs_free=du.free, passes=passes)
+
+        res = {"fs_total": du.total, "fs_free_start": du.free, "planned": plan, "passes_planned": passes,
+               "passes_done": 0, "bad_chunks": 0, "bit_errors": 0, "alias": 0, "stale": 0, "blank": 0,
+               "unreadable": 0, "corrupt": 0, "first_bad": None, "bad_ranges": [], "verified_bytes": 0,
+               "stopped": False, "direct_io": True, "fake": False, "pass_stats": []}
+        w_win, r_win = [], []
+        w_bytes = w_time = r_bytes = r_time = 0.0
+        w_samples = r_samples = []
+        for p in range(passes):
+            session = random.getrandbits(40) | 1
+            label = f"pass {p + 1}/{passes}"
+            self.emit(type="pass", n=p + 1, passes=passes)
+            files, wb, wt, wwin, wsam, direct = self._write(work, session, plan, label)
+            if not direct:
+                res["direct_io"] = False
+            w_bytes += wb; w_time += wt; w_win += wwin
+            if self.stop_ev.is_set():
+                res["stopped"] = True
+                break
+            rb, rt, rwin, rsam, vres = self._verify(files, session, wb // CHUNK, label)
+            r_bytes += rb; r_time += rt; r_win += rwin
+            if p == 0:
+                w_samples, r_samples = wsam, rsam
+            for k in ("bad_chunks", "bit_errors", "alias", "stale", "blank", "unreadable", "corrupt"):
+                res[k] += vres[k]
+            res["bad_ranges"] += vres["bad_ranges"]
+            if vres["first_bad"] is not None and (res["first_bad"] is None or vres["first_bad"] < res["first_bad"]):
+                res["first_bad"] = vres["first_bad"]
+            res["verified_bytes"] = vres["good"] * CHUNK if p == 0 else min(res["verified_bytes"], vres["good"] * CHUNK)
+            res["written_bytes"] = wb
+            res["pass_stats"].append({"pass": p + 1, "write_avg": wb / wt / 1e6 if wt else 0,
+                                      "read_avg": rb / rt / 1e6 if rt else 0, "bad": vres["bad_chunks"]})
+            if self.stop_ev.is_set():
+                res["stopped"] = True
+                break
+            res["passes_done"] = p + 1
+            if vres["bad_chunks"]:
+                # fake-capacity detection: everything from first bad to the end is bad
+                total = wb // CHUNK
+                fb = vres["first_bad"] // CHUNK
+                if vres["alias"] > 0 or (fb > 0 and vres["bad_chunks"] >= (total - fb) * 0.98 and total - fb > 8):
+                    res["fake"] = True
+                    res["real_capacity"] = du.total - du.free + vres["first_bad"]
+                break
+            if p < passes - 1 and not (do_iops and p == passes - 1):
+                self._cleanup(files, keep_first=False)
+
+        def stats(wins, b, t):
+            sp = sorted(s for s in wins if s > 0)
+            if not sp:
+                return {"avg": 0, "min": 0, "max": 0, "sustained": 0}
+            avg = b / t / 1e6 if t else 0
+            return {"avg": avg, "min": min(sp[0], avg), "max": sp[-1],
+                    "sustained": sp[max(0, int(len(sp) * 0.05) - 1)] if len(sp) > 20 else sp[0]}
+        res["write"] = stats(w_win, w_bytes, w_time)
+        res["read"] = stats(r_win, r_bytes, r_time)
+        res["write_samples"], res["read_samples"] = w_samples, r_samples
+
+        res["iops"] = None
+        if do_iops and not self.stop_ev.is_set():
+            first = os.path.join(work, "SDT_0001.bin")
+            if os.path.exists(first):
+                res["iops"] = self._iops(first)
+        res["duration"] = time.time() - t0
+        res["mode"] = "quick" if self.opts.get("limit_bytes") else "full"
+        res["coverage"] = round(res.get("written_bytes", 0) / max(1, du.free), 4)
+        res["full_test"] = bool(res["mode"] == "full" and not res["stopped"] and res["passes_done"] >= 1
+                                and res["coverage"] >= 0.95)
+        res["test_id"] = uuid.uuid4().hex
+        if self.opts.get("cleanup", True):
+            shutil.rmtree(work, ignore_errors=True)
+        return res
+
+    def _cleanup(self, files, keep_first=False):
+        for f in files[1 if keep_first else 0:]:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+    def _progress(self, phase, kind, pos, plan, speed, errors=0):
+        done = self.overall_done
+        self.emit(type="progress", phase=phase, kind=kind, pos=pos, plan=plan, speed=speed,
+                  done=done, total=self.overall_total, errors=errors)
+
+    # ----------------------------------------------------------------------
+    def _write(self, work, session, plan, label):
+        total = plan // CHUNK
+        idx = 0
+        files, wins, samples = [], [], []
+        io_time = 0.0
+        win_b, win_t, win_wall = 0, 0.0, time.perf_counter()
+        direct = True
+        full = False
+        while idx < total and not self.stop_ev.is_set() and not full:
+            fname = os.path.join(work, f"SDT_{len(files) + 1:04d}.bin")
+            try:
+                f = RawFile(fname, "w")
+            except OSError as e:
+                if is_disk_full(e):
+                    break
+                raise
+            files.append(fname)
+            direct = direct and f.direct
+            n = min(FILE_CHUNKS, total - idx)
+            try:
+                for _ in range(n):
+                    if self.stop_ev.is_set():
+                        break
+                    data = chunk_data(session, idx)
+                    t = time.perf_counter()
+                    f.write(data)
+                    dt = time.perf_counter() - t
+                    io_time += dt; win_t += dt; win_b += CHUNK
+                    idx += 1
+                    self.overall_done += CHUNK
+                    now = time.perf_counter()
+                    if now - win_wall >= 0.5 and win_t > 0:
+                        sp = win_b / win_t / 1e6
+                        wins.append(sp); samples.append((idx * CHUNK, round(sp, 2)))
+                        self._progress(f"Writing ({label})", "w", idx * CHUNK, plan, sp)
+                        win_b, win_t, win_wall = 0, 0.0, now
+            except OSError as e:
+                if not is_disk_full(e):
+                    raise
+                full = True
+            finally:
+                t = time.perf_counter()
+                f.sync()
+                f.close()
+                io_time += time.perf_counter() - t
+        if not direct:
+            # make sure nothing is still sitting in RAM before we read it back
+            try:
+                os.sync()
+            except Exception:
+                pass
+        self.overall_done += (total - idx) * CHUNK  # skipped part (disk filled early)
+        return files, idx * CHUNK, io_time, wins, samples, direct
+
+    def _verify(self, files, session, total, label):
+        v = {"bad_chunks": 0, "bit_errors": 0, "alias": 0, "stale": 0, "blank": 0, "unreadable": 0, "corrupt": 0,
+             "first_bad": None, "bad_ranges": [], "good": 0}
+        idx = 0
+        wins, samples = [], []
+        io_time = 0.0
+        win_b, win_t, win_wall = 0, 0.0, time.perf_counter()
+        plan = total * CHUNK
+        cur = None  # current bad range [start, end, kind]
+
+        def mark(i, kind, bits):
+            nonlocal cur
+            v["bad_chunks"] += 1
+            v["bit_errors"] += bits
+            v[kind] += 1
+            if v["first_bad"] is None:
+                v["first_bad"] = i * CHUNK
+            if cur and cur[2] == kind and cur[1] == i:
+                cur[1] = i + 1
+            else:
+                if cur and len(v["bad_ranges"]) < 300:
+                    v["bad_ranges"].append(list(cur))
+                cur = [i, i + 1, kind]
+            if v["bad_chunks"] <= 2000 or v["bad_chunks"] % 64 == 0:
+                self.emit(type="bad", pos=i * CHUNK, kind=kind)
+
+        for fname in files:
+            if idx >= total or self.stop_ev.is_set():
+                break
+            n = min(FILE_CHUNKS, total - idx)
+            try:
+                f = RawFile(fname, "r")
+            except OSError:
+                for k in range(n):
+                    mark(idx + k, "unreadable", CHUNK * 8)
+                idx += n
+                continue
+            try:
+                for k in range(n):
+                    if self.stop_ev.is_set():
+                        break
+                    t = time.perf_counter()
+                    try:
+                        data = f.read(CHUNK)
+                    except OSError:
+                        data = None
+                    dt = time.perf_counter() - t
+                    io_time += dt; win_t += dt; win_b += CHUNK
+                    exp = chunk_data(session, idx)
+                    if data is None:
+                        mark(idx, "unreadable", CHUNK * 8)
+                        try:
+                            f.seek((k + 1) * CHUNK)
+                        except OSError:
+                            pass
+                    elif data == exp:
+                        v["good"] += 1
+                    else:
+                        data = bytes(data)
+                        bits = bit_errors(data, exp)
+                        kind = "bit_errors_only"
+                        if len(data) >= HDR.size:
+                            m, s, j = HDR.unpack_from(data)
+                            if m == MAGIC and s == session and j != idx:
+                                kind = "alias"
+                            elif m == MAGIC and s != session:
+                                kind = "stale"
+                        if kind == "bit_errors_only":
+                            kind = "blank" if data in (ZERO_CHUNK, FF_CHUNK) else "corrupt"
+                        mark(idx, kind, bits)
+                    idx += 1
+                    self.overall_done += CHUNK
+                    now = time.perf_counter()
+                    if now - win_wall >= 0.5 and win_t > 0:
+                        sp = win_b / win_t / 1e6
+                        wins.append(sp); samples.append((idx * CHUNK, round(sp, 2)))
+                        self._progress(f"Verifying ({label})", "r", idx * CHUNK, plan, sp, v["bad_chunks"])
+                        win_b, win_t, win_wall = 0, 0.0, now
+            finally:
+                f.close()
+        if cur and len(v["bad_ranges"]) < 300:
+            v["bad_ranges"].append(list(cur))
+        return idx * CHUNK, io_time, wins, samples, v
+
+    def _iops(self, path, seconds=6.0):
+        size = os.path.getsize(path)
+        region = min(size, 256 * MiB) // 4096
+        if region < 4096:
+            return None
+        out = {}
+        f = RawFile(path, "rw")
+        try:
+            rnd = random.Random(7)
+            buf = os.urandom(4096)
+            for mode in ("read", "write"):
+                self.emit(type="progress", phase=f"4K random {mode} test (A1/A2)", kind="i", pos=0, plan=1,
+                          speed=0, done=self.overall_done, total=self.overall_total, errors=0)
+                n = 0
+                end = time.perf_counter() + seconds
+                while time.perf_counter() < end and not self.stop_ev.is_set():
+                    off = rnd.randrange(region) * 4096
+                    if mode == "read":
+                        f.pread(off, 4096)
+                    else:
+                        f.pwrite(off, buf)
+                    n += 1
+                out[mode] = n / seconds
+            f.sync()
+            out["direct"] = f.direct
+        finally:
+            f.close()
+        out["rating"] = app_rating(out.get("read"), out.get("write"))
+        return out
+
+# --------------------------------------------------------------------------
+# Card picture (generated)
+# --------------------------------------------------------------------------
+def _font(size, bold=True):
+    names = (["DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+              "arialbd.ttf", "C:/Windows/Fonts/arialbd.ttf", "seguisb.ttf",
+              "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"] if bold else
+             ["DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "arial.ttf",
+              "C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"])
+    for n in names:
+        try:
+            return ImageFont.truetype(n, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def _hex(c):
+    c = c.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _shade(rgb, f):
+    return tuple(max(0, min(255, int(v * f))) for v in rgb)
+
+
+def make_card_art(meta, verdict=None, grade=None, out=None, scale=1.0):
+    """Draws an SD card picture from what the user typed. Returns PIL image."""
+    if not HAVE_PIL:
+        return None
+    S = 2  # supersample for smooth edges
+    W, H = 520, 700
+    img = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    s = lambda *v: [int(x * S) for x in v]
+    body = _hex(meta.get("color") or "#1f2a44")
+    lum = 0.299 * body[0] + 0.587 * body[1] + 0.114 * body[2]
+    ink = (25, 25, 30) if lum > 150 else (245, 245, 250)
+    # shadow
+    d.polygon(s(52, 52, 392, 52, 492, 152, 492, 672, 52, 672), fill=(0, 0, 0, 90))
+    # body with chamfered corner
+    pts = s(40, 40, 380, 40, 480, 140, 480, 660, 40, 660)
+    d.polygon(pts, fill=body + (255,), outline=_shade(body, 0.6) + (255,))
+    d.line(pts + pts[:2], fill=_shade(body, 0.55) + (255,), width=4 * S)
+    # gold contacts
+    for i in range(9):
+        x = 62 + i * 36
+        if x + 22 > 380 - 10 and i > 6:
+            continue
+        d.rounded_rectangle(s(x, 58, x + 24, 128), radius=4 * S, fill=(214, 172, 70, 255),
+                            outline=(160, 120, 40, 255))
+    # write-protect slider
+    d.rectangle(s(30, 200, 42, 280), fill=_shade(body, 0.7) + (255,))
+    d.rounded_rectangle(s(26, 210, 44, 240), radius=3 * S, fill=(230, 230, 230, 255))
+    # label panel
+    panel = _shade(body, 1.25) if lum < 150 else _shade(body, 0.92)
+    d.rounded_rectangle(s(62, 160, 458, 560), radius=18 * S, fill=panel + (255,))
+    brand = (meta.get("brand") or "Unknown brand").strip()[:16]
+    fb = _font(48 * S)
+    tw = d.textlength(brand, font=fb)
+    if tw > 370 * S:
+        fb = _font(int(48 * S * 370 * S / tw)); tw = d.textlength(brand, font=fb)
+    d.text(((W * S - tw) / 2 + 0 * S, 185 * S), brand, font=fb, fill=ink)
+    model = (meta.get("model") or "").strip()[:28]
+    if model:
+        fm = _font(22 * S, bold=False); tw = d.textlength(model, font=fm)
+        d.text(((W * S - tw) / 2, 245 * S), model, font=fm, fill=ink)
+    gb = meta.get("labeled_gb") or 0
+    cap = (f"{gb / 1000:g}TB" if gb >= 1000 else f"{gb:g}GB") if gb else "?? GB"
+    fc = _font(110 * S)
+    tw = d.textlength(cap, font=fc)
+    if tw > 380 * S:
+        fc = _font(int(110 * S * 380 * S / tw)); tw = d.textlength(cap, font=fc)
+    d.text(((W * S - tw) / 2, 285 * S), cap, font=fc, fill=ink)
+    ctype = card_type_for(gb)
+    ft = _font(34 * S)
+    tw = d.textlength(ctype, font=ft)
+    d.text(((W * S - tw) / 2, 415 * S), ctype, font=ft, fill=ink)
+    # badges
+    badges = []
+    cl = meta.get("claimed_class") or ""
+    if cl.startswith("Class"):
+        badges.append(("C" + cl.split()[1], "circle"))
+    elif cl.startswith("U"):
+        badges.append((cl, "u"))
+    elif cl.startswith("V"):
+        badges.append((cl, "box"))
+    if meta.get("claimed_app") in ("A1", "A2"):
+        badges.append((meta["claimed_app"], "box"))
+    if badges:
+        fbad = _font(30 * S)
+        total_w = sum(d.textlength(t, font=fbad) + 34 * S for t, _ in badges) + 20 * S * (len(badges) - 1)
+        x = (W * S - total_w) / 2
+        y = 475 * S
+        for t, shape in badges:
+            w = d.textlength(t, font=fbad) + 34 * S
+            if shape == "circle":
+                d.ellipse([x, y, x + w, y + 60 * S], outline=ink, width=4 * S)
+            elif shape == "u":
+                d.line([x + 4 * S, y, x + 4 * S, y + 44 * S], fill=ink, width=5 * S)
+                d.line([x + w - 4 * S, y, x + w - 4 * S, y + 44 * S], fill=ink, width=5 * S)
+                d.arc([x + 4 * S, y + 20 * S, x + w - 4 * S, y + 64 * S], 0, 180, fill=ink, width=5 * S)
+            else:
+                d.rounded_rectangle([x, y, x + w, y + 60 * S], radius=8 * S, outline=ink, width=4 * S)
+            d.text((x + 17 * S, y + 12 * S), t, font=fbad, fill=ink)
+            x += w + 20 * S
+    # verdict ribbon
+    if verdict:
+        bad = grade == "F"
+        col = (200, 40, 40) if bad else (40, 150, 80) if grade in ("A", "B") else (210, 140, 30) if grade != "?" else (110, 110, 120)
+        d.rounded_rectangle(s(52, 580, 468, 640), radius=12 * S, fill=col + (255,))
+        word = verdict.split(" - ")[0].split(" (")[0]
+        txt = f"{word}  ·  Grade {grade}" if grade and grade != "?" else word
+        fv = _font(32 * S)
+        tw = d.textlength(txt, font=fv)
+        if tw > 400 * S:
+            fv = _font(int(32 * S * 400 * S / tw)); tw = d.textlength(txt, font=fv)
+        d.text(((W * S - tw) / 2, 591 * S), txt, font=fv, fill=(255, 255, 255))
+    else:
+        nick = (meta.get("nickname") or "").strip()[:30]
+        if nick:
+            fn = _font(24 * S, bold=False); tw = d.textlength(nick, font=fn)
+            d.text(((W * S - tw) / 2, 596 * S), nick, font=fn, fill=ink)
+    img = img.resize((int(W * scale), int(H * scale)), Image.LANCZOS)
+    if out:
+        img.save(out)
+    return img
+
+# --------------------------------------------------------------------------
+# Catalog database
+# --------------------------------------------------------------------------
+COLUMNS = [
+    ("tested_at", "TEXT"), ("nickname", "TEXT"), ("brand", "TEXT"), ("model", "TEXT"),
+    ("labeled_gb", "REAL"), ("claimed_class", "TEXT"), ("claimed_app", "TEXT"), ("color", "TEXT"),
+    ("card_type", "TEXT"), ("cid", "TEXT"), ("manufacturer", "TEXT"), ("fs_label", "TEXT"),
+    ("fs_type", "TEXT"), ("fs_total", "INTEGER"), ("tested_bytes", "INTEGER"), ("verified_bytes", "INTEGER"),
+    ("bad_mib", "INTEGER"), ("bit_errors", "INTEGER"), ("real_capacity", "INTEGER"),
+    ("write_avg", "REAL"), ("write_min", "REAL"), ("write_sustained", "REAL"), ("write_max", "REAL"),
+    ("read_avg", "REAL"), ("read_min", "REAL"), ("read_max", "REAL"),
+    ("iops_read", "REAL"), ("iops_write", "REAL"), ("speed_rating", "TEXT"), ("app_rating", "TEXT"),
+    ("passes", "INTEGER"), ("duration", "REAL"), ("verdict", "TEXT"), ("grade", "TEXT"), ("score", "INTEGER"),
+    ("notes", "TEXT"), ("photo_path", "TEXT"), ("art_path", "TEXT"), ("report_path", "TEXT"),
+    ("result_json", "TEXT"), ("host", "TEXT"), ("bought_at", "TEXT"), ("price", "TEXT"),
+    ("card_info_json", "TEXT"), ("test_id", "TEXT"), ("full_test", "INTEGER"), ("shared", "TEXT"),
+]
+
+
+class Catalog:
+    def __init__(self, path=DB_PATH):
+        for dpath in (CATALOG_DIR, PHOTO_DIR, REPORT_DIR):
+            os.makedirs(dpath, exist_ok=True)
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        cols = ", ".join(f"{n} {t}" for n, t in COLUMNS)
+        self.db.execute(f"CREATE TABLE IF NOT EXISTS tests (id INTEGER PRIMARY KEY AUTOINCREMENT, {cols})")
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(tests)")}
+        for n, t in COLUMNS:
+            if n not in have:
+                self.db.execute(f"ALTER TABLE tests ADD COLUMN {n} {t}")
+        self.db.commit()
+
+    def add(self, row):
+        keys = [k for k, _ in COLUMNS if k in row]
+        cur = self.db.execute(f"INSERT INTO tests ({','.join(keys)}) VALUES ({','.join('?' * len(keys))})",
+                              [row[k] for k in keys])
+        self.db.commit()
+        return cur.lastrowid
+
+    def update(self, rid, **kw):
+        sets = ", ".join(f"{k}=?" for k in kw)
+        self.db.execute(f"UPDATE tests SET {sets} WHERE id=?", list(kw.values()) + [rid])
+        self.db.commit()
+
+    def all(self, search=""):
+        if search:
+            like = f"%{search}%"
+            return self.db.execute("SELECT * FROM tests WHERE nickname LIKE ? OR brand LIKE ? OR model LIKE ? "
+                                   "OR verdict LIKE ? OR notes LIKE ? ORDER BY id DESC",
+                                   (like,) * 5).fetchall()
+        return self.db.execute("SELECT * FROM tests ORDER BY id DESC").fetchall()
+
+    def get(self, rid):
+        return self.db.execute("SELECT * FROM tests WHERE id=?", (rid,)).fetchone()
+
+    def history(self, nickname, cid):
+        if cid:
+            return self.db.execute("SELECT * FROM tests WHERE cid=? OR (nickname=? AND nickname!='') ORDER BY id",
+                                   (cid, nickname)).fetchall()
+        return self.db.execute("SELECT * FROM tests WHERE nickname=? AND nickname!='' ORDER BY id",
+                               (nickname,)).fetchall()
+
+    def delete(self, rid):
+        r = self.get(rid)
+        if r:
+            for k in ("photo_path", "art_path", "report_path"):
+                p = r[k]
+                if p and os.path.exists(p) and os.path.dirname(os.path.abspath(p)).startswith(os.path.abspath(CATALOG_DIR)):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        self.db.execute("DELETE FROM tests WHERE id=?", (rid,))
+        self.db.commit()
+
+    def export_csv(self, path):
+        rows = self.all()
+        keys = ["id"] + [k for k, _ in COLUMNS if k not in ("result_json",)]
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(keys)
+            for r in rows:
+                w.writerow([r[k] for k in keys])
+
+# --------------------------------------------------------------------------
+# HTML report
+# --------------------------------------------------------------------------
+def svg_chart(ws, rs, total, bad=None, w=820, h=280):
+    pad_l, pad_b, pad_t, pad_r = 52, 34, 16, 16
+    allv = [v for _, v in ws] + [v for _, v in rs]
+    top = max(allv) if allv else 10
+    top = max(10, math.ceil(top / 10) * 10)
+    total = max(total, 1)
+    X = lambda p: pad_l + (w - pad_l - pad_r) * p / total
+    Y = lambda v: pad_t + (h - pad_t - pad_b) * (1 - v / top)
+    out = [f'<svg viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto">',
+           f'<rect x="0" y="0" width="{w}" height="{h}" fill="#10151f" rx="8"/>']
+    for i in range(6):
+        v = top * i / 5; y = Y(v)
+        out.append(f'<line x1="{pad_l}" y1="{y:.1f}" x2="{w - pad_r}" y2="{y:.1f}" stroke="#263042"/>')
+        out.append(f'<text x="{pad_l - 6}" y="{y + 4:.1f}" fill="#8b97ab" font-size="11" text-anchor="end">{v:.0f}</text>')
+    for i in range(6):
+        p = total * i / 5; x = X(p)
+        out.append(f'<text x="{x:.1f}" y="{h - 12}" fill="#8b97ab" font-size="11" text-anchor="middle">{human(p, 0)}</text>')
+    for (a, b, kind) in (bad or [])[:300]:
+        x1, x2 = X(a * CHUNK), X(b * CHUNK)
+        out.append(f'<rect x="{x1:.1f}" y="{pad_t}" width="{max(1.5, x2 - x1):.1f}" height="{h - pad_t - pad_b}" fill="#e0454566"/>')
+    for pts, col in ((ws, "#4ea1ff"), (rs, "#3ccf7a")):
+        if len(pts) > 1:
+            step = max(1, len(pts) // 800)
+            d = " ".join(f"{X(p):.1f},{Y(v):.1f}" for p, v in pts[::step])
+            out.append(f'<polyline points="{d}" fill="none" stroke="{col}" stroke-width="2"/>')
+    out.append(f'<text x="{pad_l + 8}" y="{pad_t + 14}" fill="#4ea1ff" font-size="12">● write</text>')
+    out.append(f'<text x="{pad_l + 70}" y="{pad_t + 14}" fill="#3ccf7a" font-size="12">● read</text>')
+    out.append(f'<text x="14" y="{h / 2}" fill="#8b97ab" font-size="11" transform="rotate(-90 14 {h / 2})" text-anchor="middle">MB/s</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def img_b64(path):
+    if not path or not os.path.exists(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower().strip(".")
+    mime = "jpeg" if ext in ("jpg", "jpeg") else ext or "png"
+    with open(path, "rb") as f:
+        return f"data:image/{mime};base64," + base64.b64encode(f.read()).decode()
+
+
+def build_report(row, res, meta, info, notes, history, path):
+    e = html.escape
+    grade = row["grade"]
+    col = "#d84040" if grade == "F" else "#2f9e5c" if grade in ("A", "B") else "#d98c1e" if grade != "?" else "#707080"
+    def tr(k, v):
+        return f"<tr><th>{e(k)}</th><td>{v}</td></tr>"
+    imgs = "".join(f'<img src="{img_b64(p)}" alt="card">' for p in (row.get("photo_path"), row.get("art_path")) if p and os.path.exists(p))
+    card_rows = [tr("Nickname", e(meta.get("nickname") or "-")), tr("Brand / model", e(f"{meta.get('brand') or '-'} {meta.get('model') or ''}")),
+                 tr("Label capacity", f"{meta.get('labeled_gb') or '?'} GB ({card_type_for(meta.get('labeled_gb'))})"),
+                 tr("Label speed", e(f"{meta.get('claimed_class')}  {meta.get('claimed_app') or ''}")),
+                 tr("Shows as", f"{human(res['fs_total'])} total, {human(res['fs_free_start'])} free"),
+                 tr("File system", e(f"{info.get('fs_type', '?')}  label '{info.get('fs_label', '')}'"))]
+    if info.get("sd_cid"):
+        card_rows += [tr("Maker (from CID)", e(info.get("manufacturer", "?"))), tr("Product name", e(info.get("sd_name", ""))),
+                      tr("Serial", e(info.get("sd_serial", ""))), tr("Made", e(info.get("sd_date", ""))),
+                      tr("CID", f"<code>{e(info['sd_cid'])}</code>")]
+    if info.get("volume_serial"):
+        card_rows.append(tr("Volume serial", e(info["volume_serial"])))
+    if info.get("reader_model"):
+        card_rows.append(tr("Card reader", e(f"{info.get('reader_vendor', '')} {info['reader_model']}")))
+    if meta.get("notes"):
+        card_rows.append(tr("Notes", e(meta["notes"])))
+    W, R = res["write"], res["read"]
+    iops = res.get("iops")
+    rr = [tr("Verdict", f"<b style='color:{col}'>{e(row['verdict'])}</b>"),
+          tr("Grade / score", f"{grade} / {row['score'] if row['score'] is not None else '-'}"),
+          tr("Data written", human(res.get("written_bytes", 0))),
+          tr("Verified good", human(res["verified_bytes"])),
+          tr("Bad data", f"{res['bad_chunks']} MiB  ({res['bit_errors']:,} bit errors)"),
+          tr("Error types", f"wrapped/aliased {res['alias']}, lost (old data) {res['stale']}, blank {res['blank']}, "
+                            f"unreadable {res['unreadable']}, corrupted {res.get('corrupt', 0)}"),
+          tr("Write speed", f"avg <b>{W['avg']:.1f}</b> MB/s · sustained {W['sustained']:.1f} · min {W['min']:.1f} · max {W['max']:.1f}"),
+          tr("Read speed", f"avg <b>{R['avg']:.1f}</b> MB/s · min {R['min']:.1f} · max {R['max']:.1f}"),
+          tr("Measured speed class", e(row["speed_rating"])),
+          tr("4K random (A1/A2)", (f"read {iops['read']:.0f} IOPS · write {iops['write']:.0f} IOPS → <b>{e(iops['rating'])}</b>"
+                                   + ("" if iops.get("direct") else " <i>(cache not bypassed, numbers too high)</i>")) if iops else "Not tested"),
+          tr("Passes", f"{res['passes_done']} of {res['passes_planned']}"),
+          tr("Test time", str(datetime.timedelta(seconds=int(res.get("duration", 0))))),
+          tr("Tested on", e(row.get("host", "")))]
+    if res.get("fake"):
+        rr.insert(2, tr("Real capacity", f"<b>about {human(res['real_capacity'])}</b>"))
+    if len(res.get("pass_stats", [])) > 1:
+        rr.append(tr("Per pass", "<br>".join(f"Pass {p['pass']}: write {p['write_avg']:.1f}, read {p['read_avg']:.1f} MB/s, bad {p['bad']} MiB"
+                                              for p in res["pass_stats"])))
+    bad_html = ""
+    if res["bad_ranges"]:
+        lines = "".join(f"<tr><td>{human(a * CHUNK)} – {human(b * CHUNK)}</td><td>{b - a} MiB</td><td>{e(k)}</td></tr>"
+                        for a, b, k in res["bad_ranges"][:100])
+        bad_html = f"<h2>Bad areas</h2><table class='list'><tr><th>Where</th><th>Size</th><th>Type</th></tr>{lines}</table>"
+    hist_html = ""
+    if history and len(history) > 1:
+        lines = "".join(f"<tr><td>{e(h['tested_at'] or '')}</td><td>{e(h['verdict'] or '')}</td><td>{e(h['grade'] or '')}</td>"
+                        f"<td>{(h['write_avg'] or 0):.1f}</td><td>{(h['read_avg'] or 0):.1f}</td></tr>" for h in history)
+        hist_html = (f"<h2>This card's history</h2><table class='list'><tr><th>Date</th><th>Verdict</th><th>Grade</th>"
+                     f"<th>Write MB/s</th><th>Read MB/s</th></tr>{lines}</table>")
+    note_html = "".join(f"<li>{e(n)}</li>" for n in notes)
+    doc = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{APP} report – {e(meta.get('nickname') or meta.get('brand') or 'SD card')}</title>
+<style>
+body{{background:#0b0f17;color:#e4e9f2;font-family:Segoe UI,DejaVu Sans,Arial,sans-serif;margin:0;padding:28px}}
+.wrap{{max-width:980px;margin:auto}} h1{{margin:0 0 4px}} h2{{margin-top:30px;color:#9fb3d1;font-size:18px}}
+.badge{{display:inline-block;padding:8px 16px;border-radius:10px;background:{col};font-weight:700;font-size:20px;margin:10px 0}}
+.top{{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}} .imgs img{{height:260px;border-radius:12px;margin-right:10px;background:#151b27}}
+table{{border-collapse:collapse;width:100%}} th{{text-align:left;color:#8b97ab;font-weight:600;width:200px;vertical-align:top}}
+th,td{{padding:6px 8px;border-bottom:1px solid #1d2533}} .list th{{width:auto}} code{{font-size:12px;color:#a9c2ff}}
+.card{{background:#121826;border-radius:14px;padding:18px;flex:1;min-width:300px}} ul{{margin:6px 0 0 18px}}
+.small{{color:#7d889b;font-size:12px;margin-top:30px;line-height:1.5}}
+</style></head><body><div class="wrap">
+<h1>{e(meta.get('nickname') or meta.get('brand') or 'SD card')}</h1><div style="color:#8b97ab">{e(row['tested_at'])} · {APP} {VERSION}</div>
+<div class="badge">{e(row['verdict'])} · Grade {e(grade)}</div><ul>{note_html}</ul>
+<div class="top" style="margin-top:16px"><div class="imgs">{imgs}</div><div class="card"><table>{''.join(card_rows)}</table></div></div>
+<h2>Results</h2><div class="card"><table>{''.join(rr)}</table></div>
+<h2>Speed across the card (pass 1)</h2>{svg_chart(res.get('write_samples', []), res.get('read_samples', []), res.get('written_bytes', 0), res['bad_ranges'])}
+{bad_html}{hist_html}
+<div class="small">How it works: the card's free space is filled with 1&nbsp;MiB blocks of unique pseudo-random data. Each block carries its own address,
+so a card that wraps around (fake capacity) is caught. Every byte is then read back and compared bit by bit. Speeds are measured with the
+operating system cache bypassed. "Sustained" is the 5th-percentile write speed, used for the speed-class check. A2 needs a reader with command
+queuing, so most USB readers can only show A1-level results. Your own files on the card are never touched.</div>
+</div></body></html>"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+
+# --------------------------------------------------------------------------
+# Community sharing (full bit-by-bit tests only)
+# --------------------------------------------------------------------------
+def share_check(payload):
+    """Fingerprint of the payload; the GitHub bot rejects hand-edited entries."""
+    body = {k: v for k, v in payload.items() if k != "check"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def build_share(row, res):
+    r = dict(row)
+    try:
+        info = json.loads(r.get("card_info_json") or "{}")
+    except Exception:
+        info = {}
+    f = lambda v, n=1: round(float(v or 0), n)
+    iops = res.get("iops") or {}
+    p = {
+        "schema": 1, "app": APP, "app_version": VERSION, "test_id": r.get("test_id") or res.get("test_id"),
+        "tested_on": (r.get("tested_at") or "")[:10],
+        "brand": (r.get("brand") or "").strip()[:40], "model": (r.get("model") or "").strip()[:40],
+        "labeled_gb": f(r.get("labeled_gb"), 1), "claimed_class": r.get("claimed_class") or "Unknown",
+        "claimed_app": r.get("claimed_app") or "", "color": r.get("color") or "#1f2a44",
+        "bought_at": (r.get("bought_at") or "").strip()[:40], "price": (r.get("price") or "").strip()[:20],
+        "card_type": r.get("card_type") or "", "chip_maker": info.get("manufacturer", ""),
+        "chip_name": info.get("sd_name", ""), "chip_date": info.get("sd_date", ""),
+        "reader": (f"{info.get('reader_vendor', '')} {info.get('reader_model', '')}").strip(),
+        "os": platform.system(), "fs_type": r.get("fs_type") or "",
+        "shows_gb": f((r.get("fs_total") or 0) / 1e9, 2), "free_gb": f(res.get("fs_free_start", 0) / 1e9, 2),
+        "written_gb": f(res.get("written_bytes", 0) / 1e9, 2), "verified_gb": f(res.get("verified_bytes", 0) / 1e9, 2),
+        "coverage": f(res.get("coverage", 0), 4), "bad_mib": int(res.get("bad_chunks", 0)),
+        "bit_errors": int(res.get("bit_errors", 0)), "fake": bool(res.get("fake")),
+        "real_gb": f((res.get("real_capacity") or 0) / 1e9, 2),
+        "write_avg": f(res["write"]["avg"]), "write_sustained": f(res["write"]["sustained"]),
+        "write_min": f(res["write"]["min"]), "write_max": f(res["write"]["max"]),
+        "read_avg": f(res["read"]["avg"]), "read_min": f(res["read"]["min"]), "read_max": f(res["read"]["max"]),
+        "iops_read": int(iops.get("read") or 0), "iops_write": int(iops.get("write") or 0),
+        "app_rating": iops.get("rating", "Not tested"), "speed_rating": r.get("speed_rating") or "",
+        "passes": int(res.get("passes_done", 0)), "duration_min": f(res.get("duration", 0) / 60, 1),
+        "verdict": r.get("verdict") or "", "grade": r.get("grade") or "", "score": r.get("score"),
+        "full_test": bool(res.get("full_test")), "mode": res.get("mode", ""),
+    }
+    p["check"] = share_check(p)
+    return p
+
+
+def share_url(payload):
+    gb = payload["labeled_gb"]
+    size = f"{gb:g} GB" if gb else "? GB"
+    word = payload["verdict"].split(" - ")[0]
+    title = f"[card-result] {payload['brand']} {payload['model']} {size} - {word} (grade {payload['grade']})".replace("  ", " ")
+    body = ("Sent from **Modern Day SD Card Validator** after a **full bit-by-bit test**.\n\n"
+            "👉 Just press **Create** / **Submit new issue**. A bot checks the result and adds it to the "
+            f"[community card database]({COMMUNITY_PAGE}) within a minute or two.\n\n"
+            f"**{payload['brand']} {payload['model']} {size}** · {payload['verdict']} · grade {payload['grade']}  \n"
+            f"Write {payload['write_avg']} MB/s · Read {payload['read_avg']} MB/s · "
+            f"verified {payload['verified_gb']} GB · bad {payload['bad_mib']} MiB\n\n"
+            "Please don't edit the block below - edited results are rejected.\n\n"
+            "```json\n" + json.dumps(payload, indent=1) + "\n```\n")
+    return (f"https://github.com/{COMMUNITY_REPO}/issues/new?title=" + urllib.parse.quote(title)
+            + "&body=" + urllib.parse.quote(body))
+
+
+# --------------------------------------------------------------------------
+# GUI
+# --------------------------------------------------------------------------
+BG, PANEL, FG, MUTED, ACC, GREEN, RED, ORANGE = "#0f1420", "#171e2d", "#e4e9f2", "#8b97ab", "#4ea1ff", "#3ccf7a", "#e04545", "#e0a030"
+
+
+def open_path(p):
+    try:
+        if IS_WIN:
+            os.startfile(p)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", p])
+        else:
+            subprocess.Popen(["xdg-open", p])
+    except Exception:
+        webbrowser.open("file://" + os.path.abspath(p))
+
+
+class App(tk.Tk if tk else object):
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP} {VERSION}")
+        self.configure(bg=BG)
+        self.geometry("1180x780")
+        self.minsize(1000, 680)
+        self.catalog = Catalog()
+        self.q = queue.Queue()
+        self.engine = None
+        self.photo_src = None
+        self.color = "#1f2a44"
+        self.last_report = None
+        self.last_rid = None
+        self._imgrefs = {}
+        self._art_job = None
+        self._style()
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=10, pady=10)
+        self.nb = nb
+        self.tab_test = ttk.Frame(nb, style="Bg.TFrame")
+        self.tab_cat = ttk.Frame(nb, style="Bg.TFrame")
+        nb.add(self.tab_test, text="  Test a card  ")
+        nb.add(self.tab_cat, text="  Card catalog  ")
+        self._build_test()
+        self._build_catalog()
+        self.refresh_drives()
+        self.refresh_catalog()
+        self.update_art()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(100, self.poll)
+
+    # ---------------------------------------------------------------- style
+    def _style(self):
+        st = ttk.Style(self)
+        try:
+            st.theme_use("clam")
+        except Exception:
+            pass
+        st.configure(".", background=BG, foreground=FG, fieldbackground=PANEL, bordercolor="#2a3447",
+                     lightcolor=PANEL, darkcolor=PANEL, font=("Segoe UI", 10) if IS_WIN else ("DejaVu Sans", 10))
+        st.configure("Bg.TFrame", background=BG)
+        st.configure("Panel.TFrame", background=PANEL)
+        st.configure("Panel.TLabel", background=PANEL, foreground=FG)
+        st.configure("Muted.TLabel", background=PANEL, foreground=MUTED)
+        st.configure("TNotebook", background=BG, borderwidth=0)
+        st.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(14, 6))
+        st.map("TNotebook.Tab", background=[("selected", "#24304a")], foreground=[("selected", FG)])
+        st.configure("TButton", background="#24304a", foreground=FG, padding=(10, 5), borderwidth=0)
+        st.map("TButton", background=[("active", "#2f3e5f"), ("disabled", "#1b2233")], foreground=[("disabled", "#566")])
+        st.configure("Go.TButton", background="#2563eb", font=("TkDefaultFont", 11, "bold"), padding=(16, 8))
+        st.map("Go.TButton", background=[("active", "#3b7bff"), ("disabled", "#1b2233")])
+        st.configure("Stop.TButton", background="#7f1d1d", padding=(16, 8))
+        st.map("Stop.TButton", background=[("active", "#a32626"), ("disabled", "#1b2233")])
+        st.configure("TEntry", fieldbackground="#0d1220", foreground=FG, insertcolor=FG)
+        st.configure("TCombobox", fieldbackground="#0d1220", foreground=FG, background="#24304a", arrowcolor=FG)
+        st.map("TCombobox", fieldbackground=[("readonly", "#0d1220")], foreground=[("readonly", FG)])
+        self.option_add("*TCombobox*Listbox.background", "#0d1220")
+        self.option_add("*TCombobox*Listbox.foreground", FG)
+        st.configure("TCheckbutton", background=PANEL, foreground=FG)
+        st.map("TCheckbutton", background=[("active", PANEL)])
+        st.configure("TRadiobutton", background=PANEL, foreground=FG)
+        st.map("TRadiobutton", background=[("active", PANEL)])
+        st.configure("TSpinbox", fieldbackground="#0d1220", foreground=FG, arrowcolor=FG, background="#24304a")
+        st.configure("Horizontal.TProgressbar", troughcolor="#0d1220", background=ACC, thickness=18)
+        st.configure("Treeview", background="#0d1220", fieldbackground="#0d1220", foreground=FG, rowheight=26)
+        st.configure("Treeview.Heading", background="#24304a", foreground=FG)
+        st.map("Treeview", background=[("selected", "#2a4a80")])
+        st.configure("TLabelframe", background=PANEL, bordercolor="#2a3447")
+        st.configure("TLabelframe.Label", background=PANEL, foreground=ACC)
+
+    # ------------------------------------------------------------ test tab
+    def _build_test(self):
+        t = self.tab_test
+        t.columnconfigure(0, weight=0); t.columnconfigure(1, weight=1); t.rowconfigure(0, weight=1)
+        left = ttk.Frame(t, style="Panel.TFrame", padding=12)
+        left.grid(row=0, column=0, sticky="nsw", padx=(0, 10))
+        right = ttk.Frame(t, style="Panel.TFrame", padding=12)
+        right.grid(row=0, column=1, sticky="nsew")
+
+        # 1. card
+        f1 = ttk.LabelFrame(left, text=" 1. Pick the SD card ", padding=8)
+        f1.pack(fill="x")
+        self.drive_var = tk.StringVar()
+        self.drive_cb = ttk.Combobox(f1, textvariable=self.drive_var, width=46, state="readonly")
+        self.drive_cb.grid(row=0, column=0, columnspan=3, sticky="we")
+        self.drive_cb.bind("<<ComboboxSelected>>", lambda e: self.on_drive())
+        ttk.Button(f1, text="Refresh", command=self.refresh_drives).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(f1, text="Browse folder…", command=self.browse).grid(row=1, column=1, sticky="w", pady=(6, 0), padx=6)
+        self.info_lbl = ttk.Label(f1, text="", style="Muted.TLabel", wraplength=360, justify="left")
+        self.info_lbl.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        # 2. describe
+        f2 = ttk.LabelFrame(left, text=" 2. Describe it (goes in the catalog) ", padding=8)
+        f2.pack(fill="x", pady=8)
+        row = ttk.Frame(f2, style="Panel.TFrame"); row.pack(fill="x")
+        form = ttk.Frame(row, style="Panel.TFrame"); form.pack(side="left", fill="x", expand=True)
+        self.v = {k: tk.StringVar() for k in ("nickname", "brand", "model", "labeled_gb", "notes", "bought_at", "price")}
+        self.v["claimed_class"] = tk.StringVar(value="Unknown")
+        self.v["claimed_app"] = tk.StringVar(value=APP_OPTIONS[0])
+        lab = [("Nickname", "nickname"), ("Brand", "brand"), ("Model / line", "model"), ("Label size (GB)", "labeled_gb")]
+        for i, (txt, key) in enumerate(lab):
+            ttk.Label(form, text=txt, style="Panel.TLabel").grid(row=i, column=0, sticky="w", pady=2)
+            e = ttk.Entry(form, textvariable=self.v[key], width=20)
+            e.grid(row=i, column=1, sticky="we", pady=2)
+            e.bind("<KeyRelease>", lambda ev: self.schedule_art())
+        ttk.Label(form, text="Label speed", style="Panel.TLabel").grid(row=4, column=0, sticky="w", pady=2)
+        cb = ttk.Combobox(form, textvariable=self.v["claimed_class"], values=CLAIM_OPTIONS, width=17, state="readonly")
+        cb.grid(row=4, column=1, sticky="w"); cb.bind("<<ComboboxSelected>>", lambda e: self.schedule_art())
+        ttk.Label(form, text="App class", style="Panel.TLabel").grid(row=5, column=0, sticky="w", pady=2)
+        cb2 = ttk.Combobox(form, textvariable=self.v["claimed_app"], values=APP_OPTIONS, width=17, state="readonly")
+        cb2.grid(row=5, column=1, sticky="w"); cb2.bind("<<ComboboxSelected>>", lambda e: self.schedule_art())
+        ttk.Label(form, text="Card color", style="Panel.TLabel").grid(row=6, column=0, sticky="w", pady=2)
+        self.color_btn = tk.Button(form, text="      ", bg=self.color, relief="flat", command=self.pick_color, width=6)
+        self.color_btn.grid(row=6, column=1, sticky="w", pady=2)
+        for i, (txt, key) in enumerate((("Bought at", "bought_at"), ("Price paid", "price"), ("Notes", "notes"))):
+            ttk.Label(form, text=txt, style="Panel.TLabel").grid(row=7 + i, column=0, sticky="w", pady=2)
+            ttk.Entry(form, textvariable=self.v[key], width=20).grid(row=7 + i, column=1, sticky="we", pady=2)
+
+        pic = ttk.Frame(row, style="Panel.TFrame"); pic.pack(side="left", padx=(10, 0))
+        self.pic_canvas = tk.Canvas(pic, width=130, height=175, bg="#0d1220", highlightthickness=0)
+        self.pic_canvas.pack()
+        ttk.Button(pic, text="Add photo…", command=self.add_photo).pack(fill="x", pady=(4, 0))
+        self.cam_btn = ttk.Button(pic, text="Webcam snap", command=self.webcam)
+        self.cam_btn.pack(fill="x", pady=(4, 0))
+        ttk.Button(pic, text="Clear photo", command=self.clear_photo).pack(fill="x", pady=(4, 0))
+
+        # 3. options
+        f3 = ttk.LabelFrame(left, text=" 3. Test options ", padding=8)
+        f3.pack(fill="x")
+        self.mode = tk.StringVar(value="full")
+        ttk.Radiobutton(f3, text="Full test – every bit of free space (finds fakes)", variable=self.mode, value="full").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Radiobutton(f3, text="Quick test – first", variable=self.mode, value="quick").grid(row=1, column=0, sticky="w")
+        self.quick_gb = tk.StringVar(value="4")
+        ttk.Spinbox(f3, from_=1, to=2000, textvariable=self.quick_gb, width=6).grid(row=1, column=1, sticky="w")
+        ttk.Label(f3, text="GB", style="Panel.TLabel").grid(row=1, column=2, sticky="w")
+        ttk.Label(f3, text="Passes (durability / endurance)", style="Panel.TLabel").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.passes = tk.StringVar(value="1")
+        ttk.Spinbox(f3, from_=1, to=50, textvariable=self.passes, width=6).grid(row=2, column=1, sticky="w", pady=(6, 0))
+        self.do_iops = tk.BooleanVar(value=True)
+        self.do_clean = tk.BooleanVar(value=True)
+        ttk.Checkbutton(f3, text="4K random test (A1/A2 rating)", variable=self.do_iops).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(f3, text="Delete test files when done", variable=self.do_clean).grid(row=4, column=0, columnspan=3, sticky="w")
+        self.settings = load_settings()
+        self.auto_share = tk.BooleanVar(value=self.settings.get("auto_share", True))
+        ttk.Checkbutton(f3, text="Share full-test results with the community database",
+                        variable=self.auto_share, command=self._save_settings).grid(row=5, column=0, columnspan=3, sticky="w")
+
+        bt = ttk.Frame(left, style="Panel.TFrame"); bt.pack(fill="x", pady=(10, 0))
+        self.start_btn = ttk.Button(bt, text="▶  Start test", style="Go.TButton", command=self.start)
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(bt, text="■  Stop", style="Stop.TButton", command=self.stop, state="disabled")
+        self.stop_btn.pack(side="left", padx=8)
+        ttk.Label(left, text="Your files on the card are not touched.\nOnly free space is used for test files.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+
+        # right: live view
+        right.columnconfigure(0, weight=1)
+        self.phase_lbl = tk.Label(right, text="Ready.", bg=PANEL, fg=FG, font=("TkDefaultFont", 16, "bold"), anchor="w")
+        self.phase_lbl.grid(row=0, column=0, sticky="we")
+        self.pbar = ttk.Progressbar(right, maximum=1000)
+        self.pbar.grid(row=1, column=0, sticky="we", pady=6)
+        stats = ttk.Frame(right, style="Panel.TFrame"); stats.grid(row=2, column=0, sticky="we")
+        self.live = {}
+        for i, (k, t_) in enumerate((("speed", "Speed now"), ("done", "Progress"), ("eta", "Time left"), ("errors", "Bad data"))):
+            box = tk.Frame(stats, bg="#0d1220", padx=12, pady=6)
+            box.grid(row=0, column=i, sticky="we", padx=(0 if i == 0 else 6, 0))
+            stats.columnconfigure(i, weight=1)
+            tk.Label(box, text=t_, bg="#0d1220", fg=MUTED).pack(anchor="w")
+            lb = tk.Label(box, text="–", bg="#0d1220", fg=FG, font=("TkDefaultFont", 15, "bold"))
+            lb.pack(anchor="w")
+            self.live[k] = lb
+        self.graph = tk.Canvas(right, height=250, bg="#0b0f19", highlightthickness=0)
+        self.graph.grid(row=3, column=0, sticky="nsew", pady=8)
+        right.rowconfigure(3, weight=1)
+        self.graph.bind("<Configure>", lambda e: self.draw_graph())
+        res = ttk.Frame(right, style="Panel.TFrame"); res.grid(row=4, column=0, sticky="nsew")
+        right.rowconfigure(4, weight=1)
+        res.columnconfigure(0, weight=1)
+        self.result_txt = tk.Text(res, height=12, bg="#0d1220", fg=FG, relief="flat", wrap="word",
+                                  insertbackground=FG, padx=10, pady=8)
+        self.result_txt.grid(row=0, column=0, sticky="nsew")
+        res.rowconfigure(0, weight=1)
+        self.result_txt.tag_configure("big", font=("TkDefaultFont", 14, "bold"))
+        self.result_txt.tag_configure("good", foreground=GREEN)
+        self.result_txt.tag_configure("bad", foreground=RED)
+        self.result_txt.tag_configure("warn", foreground=ORANGE)
+        self.result_txt.tag_configure("muted", foreground=MUTED)
+        rb = ttk.Frame(right, style="Panel.TFrame"); rb.grid(row=5, column=0, sticky="we", pady=(8, 0))
+        self.report_btn = ttk.Button(rb, text="Open full report", command=lambda: self.last_report and open_path(self.last_report), state="disabled")
+        self.report_btn.pack(side="left")
+        ttk.Button(rb, text="Open catalog folder", command=lambda: open_path(CATALOG_DIR)).pack(side="left", padx=8)
+        self.share_btn = ttk.Button(rb, text="⬆ Share with community", state="disabled",
+                                    command=lambda: self.last_rid and self.share(self.last_rid, ask=True))
+        self.share_btn.pack(side="left")
+        ttk.Button(rb, text="🌐 Community database", command=lambda: webbrowser.open(COMMUNITY_PAGE)).pack(side="right")
+        self.result_txt.insert("end", "How to use:\n", "big")
+        self.result_txt.insert("end", "1. Put the SD card in a card reader and pick it at the top left.\n"
+                               "2. Type in what the label says (brand, size, speed marks). Add a photo if you like –\n"
+                               "   otherwise a picture of the card is drawn from what you typed.\n"
+                               "3. Press Start. A full test of a 64 GB card takes roughly 15–60 minutes.\n\n"
+                               "When it finishes, the result, picture and report are saved to the Card catalog tab.\n", "muted")
+        if not HAVE_PIL:
+            self.result_txt.insert("end", "\nTip: install Pillow (pip install pillow) to get card pictures.\n", "warn")
+        self.w_pts, self.r_pts, self.bad_pts, self.plan = [], [], [], 1
+
+    def _save_settings(self):
+        self.settings["auto_share"] = bool(self.auto_share.get())
+        save_settings(self.settings)
+
+    def share(self, rid, ask=False):
+        r = self.catalog.get(rid)
+        if not r:
+            return
+        try:
+            res = json.loads(r["result_json"] or "{}")
+        except Exception:
+            res = {}
+        if not res.get("full_test"):
+            messagebox.showinfo(APP, "Only FULL bit-by-bit tests can be shared with the community database.\n\n"
+                                     "Run the card again with 'Full test - every bit of free space' selected.")
+            return
+        if ask and not messagebox.askyesno(APP, "Share this result with the community card database on GitHub?\n\n"
+                                                "Your browser opens a ready-made post. Press 'Create' there to send it "
+                                                "(needs a free GitHub account).\nNo names, serial numbers or photos are sent."):
+            return
+        webbrowser.open(share_url(build_share(r, res)))
+        self.catalog.update(rid, shared=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+    # ------------------------------------------------------ catalog tab
+    def _build_catalog(self):
+        t = self.tab_cat
+        t.columnconfigure(0, weight=1); t.rowconfigure(1, weight=1)
+        top = ttk.Frame(t, style="Panel.TFrame", padding=8); top.grid(row=0, column=0, columnspan=2, sticky="we")
+        ttk.Label(top, text="Search", style="Panel.TLabel").pack(side="left")
+        self.search = tk.StringVar()
+        en = ttk.Entry(top, textvariable=self.search, width=30); en.pack(side="left", padx=6)
+        en.bind("<KeyRelease>", lambda e: self.refresh_catalog())
+        ttk.Button(top, text="Export CSV…", command=self.export_csv).pack(side="right")
+        ttk.Button(top, text="Open folder", command=lambda: open_path(CATALOG_DIR)).pack(side="right", padx=6)
+        ttk.Button(top, text="🌐 Community database", command=lambda: webbrowser.open(COMMUNITY_PAGE)).pack(side="right")
+        self.cat_count = ttk.Label(top, text="", style="Muted.TLabel"); self.cat_count.pack(side="left", padx=12)
+        cols = ("date", "grade", "nick", "brand", "label", "real", "write", "read", "class", "verdict")
+        heads = ("Tested", "Grade", "Nickname", "Brand", "Label", "Verified", "Write", "Read", "Class", "Verdict")
+        widths = (118, 50, 120, 80, 58, 72, 60, 60, 90, 200)
+        frame = ttk.Frame(t, style="Bg.TFrame"); frame.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        frame.rowconfigure(0, weight=1); frame.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
+        for c, h, w in zip(cols, heads, widths):
+            self.tree.heading(c, text=h); self.tree.column(c, width=w, minwidth=40, anchor="w", stretch=(c == "verdict"))
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew"); sb.grid(row=0, column=1, sticky="ns")
+        self.tree.tag_configure("F", foreground="#ff7a7a")
+        self.tree.tag_configure("ok", foreground="#a6f0c0")
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_entry())
+        self.tree.bind("<Double-1>", lambda e: self.open_entry_report())
+        det = ttk.Frame(t, style="Panel.TFrame", padding=10); det.grid(row=1, column=1, sticky="ns", padx=(10, 0), pady=(8, 0))
+        self.det_img = tk.Canvas(det, width=220, height=300, bg="#0d1220", highlightthickness=0)
+        self.det_img.pack()
+        self.det_txt = tk.Text(det, width=30, height=14, bg="#0d1220", fg=FG, relief="flat", wrap="word", padx=8, pady=6)
+        self.det_txt.pack(fill="both", expand=True, pady=8)
+        bb = ttk.Frame(det, style="Panel.TFrame"); bb.pack(fill="x")
+        ttk.Button(bb, text="Open report", command=self.open_entry_report).pack(side="left")
+        ttk.Button(bb, text="Retest", command=self.retest).pack(side="left", padx=4)
+        ttk.Button(bb, text="⬆ Share", command=lambda: self.sel() and self.share(self.sel()["id"], ask=True)).pack(side="left")
+        ttk.Button(bb, text="Delete", command=self.delete_entry).pack(side="right")
+
+    # --------------------------------------------------------- helpers
+    def meta(self):
+        try:
+            gb = float(self.v["labeled_gb"].get().replace(",", ".").lower().replace("gb", "").strip() or 0)
+        except ValueError:
+            gb = 0
+        app = self.v["claimed_app"].get()
+        return {"nickname": self.v["nickname"].get().strip(), "brand": self.v["brand"].get().strip(),
+                "model": self.v["model"].get().strip(), "labeled_gb": gb,
+                "claimed_class": self.v["claimed_class"].get(), "claimed_app": app if app in ("A1", "A2") else "",
+                "color": self.color, "notes": self.v["notes"].get().strip(),
+                "bought_at": self.v["bought_at"].get().strip(), "price": self.v["price"].get().strip()}
+
+    def target_path(self):
+        val = self.drive_var.get()
+        for disp, p in getattr(self, "drives", []):
+            if disp == val:
+                return p
+        return val.strip() or None
+
+    def refresh_drives(self):
+        self.drives = list_drives()
+        vals = [d for d, _ in self.drives]
+        cur = self.drive_var.get()
+        if cur and cur not in vals and os.path.isdir(cur):
+            vals.append(cur)
+        self.drive_cb["values"] = vals
+        if vals and cur not in vals:
+            self.drive_var.set(vals[0])
+        if not vals:
+            self.drive_var.set("")
+            self.info_lbl.configure(text="No SD card / removable drive found. Insert one and press Refresh, "
+                                         "or use Browse to pick its folder.")
+        else:
+            self.on_drive()
+
+    def browse(self):
+        p = filedialog.askdirectory(title="Pick the SD card (its top folder)")
+        if p:
+            vals = list(self.drive_cb["values"]) + [p]
+            self.drive_cb["values"] = vals
+            self.drive_var.set(p)
+            self.on_drive()
+
+    def on_drive(self):
+        p = self.target_path()
+        if not p or not os.path.isdir(p):
+            self.info_lbl.configure(text="")
+            return
+        info = card_info(p)
+        self.cur_info = info
+        txt = f"Size {human(info.get('fs_total'))}, free {human(info.get('fs_free'))}"
+        if info.get("fs_type"):
+            txt += f", {info['fs_type']}"
+        if info.get("fs_label"):
+            txt += f", label '{info['fs_label']}'"
+        if info.get("manufacturer"):
+            txt += f"\nMaker (from chip): {info['manufacturer']}  {info.get('sd_name', '')}  made {info.get('sd_date', '')}"
+        if is_system_disk(p):
+            txt += "\n⚠ This is your system disk – pick the SD card instead."
+        self.info_lbl.configure(text=txt)
+        if not self.v["labeled_gb"].get() and info.get("fs_total"):
+            gb = info["fs_total"] / 1e9
+            for std in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1024, 2000):
+                if gb <= std * 1.02:
+                    self.v["labeled_gb"].set(str(std)); break
+            self.schedule_art()
+        if not self.v["brand"].get() and info.get("manufacturer") and "Unknown" not in info["manufacturer"]:
+            self.v["brand"].set(info["manufacturer"].split(" /")[0].split(" (")[0])
+
+    def pick_color(self):
+        c = colorchooser.askcolor(color=self.color, title="Card color")
+        if c and c[1]:
+            self.color = c[1]
+            self.color_btn.configure(bg=self.color, activebackground=self.color)
+            self.schedule_art()
+
+    def schedule_art(self):
+        if self._art_job:
+            self.after_cancel(self._art_job)
+        self._art_job = self.after(300, self.update_art)
+
+    def _show_on(self, canvas, key, path=None, pil=None):
+        canvas.delete("all")
+        cw, ch = int(canvas["width"]), int(canvas["height"])
+        img = None
+        try:
+            if HAVE_PIL:
+                im = pil if pil is not None else Image.open(path)
+                im = ImageOps.exif_transpose(im) if pil is None else im
+                im = im.copy(); im.thumbnail((cw, ch))
+                img = ImageTk.PhotoImage(im)
+            elif path and path.lower().endswith((".png", ".gif")):
+                img = tk.PhotoImage(file=path)
+                f = max(1, math.ceil(max(img.width() / cw, img.height() / ch)))
+                img = img.subsample(f, f)
+        except Exception:
+            img = None
+        if img:
+            self._imgrefs[key] = img
+            canvas.create_image(cw // 2, ch // 2, image=img)
+        else:
+            canvas.create_text(cw // 2, ch // 2, text="No picture", fill=MUTED)
+
+    def update_art(self):
+        self._art_job = None
+        if self.photo_src:
+            self._show_on(self.pic_canvas, "pic", path=self.photo_src)
+        elif HAVE_PIL:
+            self._show_on(self.pic_canvas, "pic", pil=make_card_art(self.meta(), scale=0.5))
+        else:
+            self._show_on(self.pic_canvas, "pic")
+
+    def add_photo(self):
+        p = filedialog.askopenfilename(title="Photo of the SD card",
+                                       filetypes=[("Pictures", "*.jpg *.jpeg *.png *.gif *.bmp *.webp *.heic"), ("All", "*.*")])
+        if p:
+            self.photo_src = p
+            self.update_art()
+
+    def clear_photo(self):
+        self.photo_src = None
+        self.update_art()
+
+    def webcam(self):
+        try:
+            import cv2
+        except Exception:
+            messagebox.showinfo(APP, "Webcam needs OpenCV.\n\nInstall it with:\n  pip install opencv-python\n\n"
+                                     "(Or just take a picture with your phone and use 'Add photo…'.)")
+            return
+        cam = cv2.VideoCapture(0)
+        if not cam.isOpened():
+            messagebox.showerror(APP, "No webcam found.")
+            return
+        ok, frame = False, None
+        for _ in range(15):
+            ok, frame = cam.read()
+        cam.release()
+        if not ok:
+            messagebox.showerror(APP, "Could not read from the webcam.")
+            return
+        p = os.path.join(PHOTO_DIR, f"webcam_{int(time.time())}.png")
+        cv2.imwrite(p, frame)
+        self.photo_src = p
+        self.update_art()
+
+    # ----------------------------------------------------------- run
+    def start(self):
+        p = self.target_path()
+        if not p or not os.path.isdir(p):
+            messagebox.showerror(APP, "Pick the SD card first.")
+            return
+        if is_system_disk(p):
+            messagebox.showerror(APP, "That is your system disk (where the operating system lives).\n\n"
+                                      "Put the SD card in a card reader and pick it instead.")
+            return
+        try:
+            passes = max(1, int(self.passes.get()))
+        except ValueError:
+            passes = 1
+        opts = {"passes": passes, "iops": self.do_iops.get(), "cleanup": self.do_clean.get()}
+        if self.mode.get() == "quick":
+            try:
+                opts["limit_bytes"] = int(float(self.quick_gb.get()) * 1e9)
+            except ValueError:
+                opts["limit_bytes"] = int(4e9)
+        if not os.access(p, os.W_OK):
+            messagebox.showerror(APP, "Can't write to that card. Is the lock switch on the side of the card pushed down?")
+            return
+        self.run_meta = self.meta()
+        self.run_info = card_info(p)
+        self.run_target = p
+        self.run_opts = opts
+        self.w_pts, self.r_pts, self.bad_pts = [], [], []
+        self.errors = 0
+        self.t_start = time.time()
+        self.result_txt.delete("1.0", "end")
+        self.result_txt.insert("end", f"Testing {p} …\n", "big")
+        self.result_txt.insert("end", "You can keep using the computer. Don't pull the card out until it's done.\n", "muted")
+        self.report_btn.configure(state="disabled")
+        self.start_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self.engine = TestEngine(p, opts, self.q)
+        self.engine.start()
+
+    def stop(self):
+        if self.engine and self.engine.is_alive():
+            self.engine.stop()
+            self.phase_lbl.configure(text="Stopping…")
+
+    def poll(self):
+        try:
+            while True:
+                m = self.q.get_nowait()
+                self.handle(m)
+        except queue.Empty:
+            pass
+        self.after(150, self.poll)
+
+    def handle(self, m):
+        t = m["type"]
+        if t == "plan":
+            self.plan = m["plan"]
+            self.result_txt.insert("end", f"Will write and verify {human(m['plan'])} "
+                                          f"({m['passes']} pass{'es' if m['passes'] > 1 else ''}).\n", "muted")
+        elif t == "pass":
+            self.w_pts, self.r_pts, self.bad_pts = [], [], []
+            self.draw_graph()
+        elif t == "progress":
+            self.phase_lbl.configure(text=m["phase"])
+            frac = m["done"] / max(1, m["total"])
+            self.pbar["value"] = frac * 1000
+            if m["kind"] in ("w", "r"):
+                self.live["speed"].configure(text=f"{m['speed']:.1f} MB/s", fg=ACC if m["kind"] == "w" else GREEN)
+                (self.w_pts if m["kind"] == "w" else self.r_pts).append((m["pos"], m["speed"]))
+                self.draw_graph(incremental=True)
+            else:
+                self.live["speed"].configure(text="4K test", fg=ORANGE)
+            self.live["done"].configure(text=f"{frac * 100:.1f} %")
+            el = time.time() - self.t_start
+            if frac > 0.003:
+                left = el / frac - el
+                self.live["eta"].configure(text=str(datetime.timedelta(seconds=int(left))))
+        elif t == "bad":
+            self.errors += 1
+            self.bad_pts.append(m["pos"])
+            self.live["errors"].configure(text=f"{self.errors} MiB", fg=RED)
+            if self.errors == 1:
+                self.result_txt.insert("end", f"⚠ First bad data found at {human(m['pos'])} ({m['kind']}).\n", "bad")
+        elif t == "error":
+            self.finish_ui()
+            self.phase_lbl.configure(text="Error")
+            self.result_txt.insert("end", f"\nTest stopped with an error:\n{m['msg']}\n", "bad")
+            messagebox.showerror(APP, m["msg"])
+        elif t == "done":
+            self.finish_ui()
+            self.complete(m["result"])
+
+    def finish_ui(self):
+        self.start_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+
+    def draw_graph(self, incremental=False):
+        c = self.graph
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 50:
+            return
+        if incremental and getattr(self, "_last_draw", 0) > time.time() - 0.5:
+            return
+        self._last_draw = time.time()
+        c.delete("all")
+        pl, pb, pt, pr = 48, 26, 12, 12
+        vals = [v for _, v in self.w_pts] + [v for _, v in self.r_pts]
+        top = max(10, math.ceil((max(vals) if vals else 10) / 10) * 10)
+        plan = max(self.plan, 1)
+        X = lambda p: pl + (w - pl - pr) * p / plan
+        Y = lambda v: pt + (h - pt - pb) * (1 - v / top)
+        for i in range(6):
+            v = top * i / 5
+            c.create_line(pl, Y(v), w - pr, Y(v), fill="#1d2636")
+            c.create_text(pl - 6, Y(v), text=f"{v:.0f}", fill=MUTED, anchor="e", font=("TkDefaultFont", 8))
+            p = plan * i / 5
+            c.create_text(X(p), h - 12, text=human(p, 0), fill=MUTED, font=("TkDefaultFont", 8))
+        for p in self.bad_pts[-3000:]:
+            x = X(p)
+            c.create_line(x, pt, x, h - pb, fill="#7a2020")
+        for pts, col in ((self.w_pts, ACC), (self.r_pts, GREEN)):
+            if len(pts) > 1:
+                step = max(1, len(pts) // 1200)
+                flat = []
+                for p, v in pts[::step]:
+                    flat += [X(p), Y(v)]
+                c.create_line(*flat, fill=col, width=2)
+        c.create_text(pl + 8, pt + 8, text="● write", fill=ACC, anchor="w")
+        c.create_text(pl + 75, pt + 8, text="● read", fill=GREEN, anchor="w")
+        c.create_text(w - pr, pt + 8, text="MB/s across the card", fill=MUTED, anchor="e")
+
+    def complete(self, res):
+        meta, info = self.run_meta, self.run_info
+        verdict, grade, score, notes = judge(res, meta)
+        now = datetime.datetime.now()
+        stamp = now.strftime("%Y%m%d_%H%M%S")
+        safe = "".join(ch for ch in (meta["nickname"] or meta["brand"] or "card") if ch.isalnum() or ch in "-_")[:30] or "card"
+        base = f"{stamp}_{safe}"
+        photo = None
+        if self.photo_src and os.path.exists(self.photo_src):
+            photo = os.path.join(PHOTO_DIR, base + "_photo" + (".jpg" if HAVE_PIL else os.path.splitext(self.photo_src)[1]))
+            try:
+                if HAVE_PIL:
+                    im = ImageOps.exif_transpose(Image.open(self.photo_src)).convert("RGB")
+                    im.thumbnail((1200, 1200)); im.save(photo, quality=88)
+                else:
+                    shutil.copy2(self.photo_src, photo)
+            except Exception:
+                photo = None
+        art = None
+        if HAVE_PIL:
+            art = os.path.join(PHOTO_DIR, base + "_card.png")
+            try:
+                make_card_art(meta, verdict, grade, out=art)
+            except Exception:
+                art = None
+        report = os.path.join(REPORT_DIR, base + ".html")
+        iops = res.get("iops") or {}
+        cid = info.get("sd_cid", "")
+        row = {"tested_at": now.strftime("%Y-%m-%d %H:%M"), **{k: meta[k] for k in ("nickname", "brand", "model", "labeled_gb",
+               "claimed_class", "claimed_app", "color", "notes", "bought_at", "price")},
+               "card_info_json": json.dumps(info), "test_id": res.get("test_id"), "full_test": int(bool(res.get("full_test"))),
+               "card_type": card_type_for(meta["labeled_gb"] or res["fs_total"] / 1e9), "cid": cid,
+               "manufacturer": info.get("manufacturer", ""), "fs_label": info.get("fs_label", ""),
+               "fs_type": info.get("fs_type", ""), "fs_total": res["fs_total"], "tested_bytes": res.get("written_bytes", 0),
+               "verified_bytes": res["verified_bytes"], "bad_mib": res["bad_chunks"], "bit_errors": res["bit_errors"],
+               "real_capacity": res.get("real_capacity"),
+               "write_avg": res["write"]["avg"], "write_min": res["write"]["min"], "write_sustained": res["write"]["sustained"],
+               "write_max": res["write"]["max"], "read_avg": res["read"]["avg"], "read_min": res["read"]["min"],
+               "read_max": res["read"]["max"], "iops_read": iops.get("read"), "iops_write": iops.get("write"),
+               "speed_rating": speed_rating(res["write"]["sustained"]) if res.get("written_bytes") else "-",
+               "app_rating": iops.get("rating", "Not tested"), "passes": res["passes_done"], "duration": res.get("duration", 0),
+               "verdict": verdict, "grade": grade, "score": score, "photo_path": photo, "art_path": art,
+               "report_path": report, "host": f"{platform.node()} ({platform.system()} {platform.machine()})",
+               "result_json": json.dumps({k: v for k, v in res.items() if k not in ("write_samples", "read_samples")})}
+        rid = self.catalog.add(row)
+        hist = self.catalog.history(meta["nickname"], cid)
+        try:
+            build_report(row, res, meta, info, notes, hist, report)
+        except Exception as e:
+            notes.append(f"(Report could not be written: {e})")
+        self.last_report = report
+        self.last_rid = rid
+        self.report_btn.configure(state="normal")
+        self.share_btn.configure(state="normal" if res.get("full_test") else "disabled")
+        self.refresh_catalog(select=rid)
+
+        # summary
+        tx = self.result_txt
+        tx.delete("1.0", "end")
+        tag = "bad" if grade == "F" else "good" if grade in ("A", "B") else "warn"
+        tx.insert("end", f"{verdict}\n", ("big", tag))
+        tx.insert("end", f"Grade {grade}" + (f"  (score {score}/100)" if score is not None else "") + "\n\n", tag)
+        for n in notes:
+            tx.insert("end", "• " + n + "\n")
+        W, R = res["write"], res["read"]
+        tx.insert("end", "\n")
+        lines = [("Card shows as", f"{human(res['fs_total'])}  ({human(res['fs_free_start'])} free)"),
+                 ("Verified good", human(res["verified_bytes"])),
+                 ("Bad data", f"{res['bad_chunks']} MiB, {res['bit_errors']:,} bit errors"),
+                 ("Write", f"avg {W['avg']:.1f} MB/s   sustained {W['sustained']:.1f}   min {W['min']:.1f}   max {W['max']:.1f}"),
+                 ("Read", f"avg {R['avg']:.1f} MB/s   min {R['min']:.1f}   max {R['max']:.1f}"),
+                 ("Measured class", row["speed_rating"]),
+                 ("4K random", f"read {iops['read']:.0f} / write {iops['write']:.0f} IOPS → {iops['rating']}" if iops else "not tested"),
+                 ("Time", str(datetime.timedelta(seconds=int(res.get('duration', 0)))))]
+        if res.get("fake"):
+            lines.insert(1, ("REAL capacity", f"about {human(res['real_capacity'])}"))
+        for k, v in lines:
+            tx.insert("end", f"{k:<16}", "muted"); tx.insert("end", v + "\n")
+        if not res.get("direct_io"):
+            tx.insert("end", "\nNote: this file system didn't allow bypassing the cache; speeds may read high.\n", "warn")
+        tx.insert("end", f"\nSaved to catalog (#{rid}) with report and picture.\n", "muted")
+        if res.get("full_test"):
+            if self.auto_share.get():
+                tx.insert("end", "Opening the community share page in your browser - press 'Create' there to add it.\n", "good")
+                self.after(1500, lambda: self.share(rid))
+            else:
+                tx.insert("end", "Full test - you can share it with the community (button below).\n", "muted")
+        else:
+            tx.insert("end", "Only full bit-by-bit tests can be shared with the community database.\n", "muted")
+        self.phase_lbl.configure(text="Done – " + verdict.split(" - ")[0])
+        self.pbar["value"] = 1000
+        self.live["eta"].configure(text="0:00:00")
+        self.photo_src = None
+        self.update_art()
+        self.bell()
+
+    # ------------------------------------------------------- catalog
+    def refresh_catalog(self, select=None):
+        self.tree.delete(*self.tree.get_children())
+        rows = self.catalog.all(self.search.get().strip())
+        for r in rows:
+            tag = "F" if r["grade"] == "F" else "ok" if r["grade"] in ("A", "B") else ""
+            self.tree.insert("", "end", iid=str(r["id"]), tags=(tag,), values=(
+                r["tested_at"], r["grade"] or "", r["nickname"] or "", r["brand"] or "", f"{r['labeled_gb']:g} GB" if r["labeled_gb"] else "?",
+                human(r["verified_bytes"]), f"{(r['write_avg'] or 0):.1f}", f"{(r['read_avg'] or 0):.1f}",
+                (r["speed_rating"] or "").split(" /")[0], r["verdict"] or ""))
+        self.cat_count.configure(text=f"{len(rows)} test{'s' if len(rows) != 1 else ''}")
+        if select:
+            self.tree.selection_set(str(select)); self.tree.see(str(select))
+
+    def sel(self):
+        s = self.tree.selection()
+        return self.catalog.get(int(s[0])) if s else None
+
+    def show_entry(self):
+        r = self.sel()
+        if not r:
+            return
+        p = r["photo_path"] if r["photo_path"] and os.path.exists(r["photo_path"]) else r["art_path"]
+        self._show_on(self.det_img, "det", path=p if p and os.path.exists(p) else None)
+        t = self.det_txt
+        t.delete("1.0", "end")
+        t.insert("end", f"{r['nickname'] or r['brand'] or 'Card'}\n")
+        t.insert("end", f"{r['verdict']}  ·  Grade {r['grade']}\n\n")
+        for k, v in (("Brand", f"{r['brand'] or ''} {r['model'] or ''}"), ("Label", f"{(r['labeled_gb'] or 0):g} GB {r['claimed_class'] or ''} {r['claimed_app'] or ''}"),
+                     ("Verified", human(r["verified_bytes"])), ("Bad", f"{r['bad_mib']} MiB"),
+                     ("Write", f"{(r['write_avg'] or 0):.1f} MB/s (sust. {(r['write_sustained'] or 0):.1f})"),
+                     ("Read", f"{(r['read_avg'] or 0):.1f} MB/s"), ("Class", r["speed_rating"]), ("App", r["app_rating"]),
+                     ("Maker", r["manufacturer"] or "-"), ("Bought", f"{r['bought_at'] or '-'} {r['price'] or ''}"),
+                     ("Tested", r["tested_at"]), ("Full test", "yes" if r["full_test"] else "no (quick)"),
+                     ("Shared", r["shared"] or "no"), ("Notes", r["notes"] or "")):
+            t.insert("end", f"{k}: {v}\n")
+        hist = self.catalog.history(r["nickname"] or "", r["cid"] or "")
+        if len(hist) > 1:
+            t.insert("end", f"\nTested {len(hist)} times:\n")
+            for h in hist:
+                t.insert("end", f"  {h['tested_at']}  {h['grade']}  W {(h['write_avg'] or 0):.0f} R {(h['read_avg'] or 0):.0f}\n")
+
+    def open_entry_report(self):
+        r = self.sel()
+        if r and r["report_path"] and os.path.exists(r["report_path"]):
+            open_path(r["report_path"])
+
+    def delete_entry(self):
+        r = self.sel()
+        if r and messagebox.askyesno(APP, f"Delete test #{r['id']} ({r['nickname'] or r['brand']}) and its report and pictures?"):
+            self.catalog.delete(r["id"])
+            self.refresh_catalog()
+            self.det_txt.delete("1.0", "end"); self.det_img.delete("all")
+
+    def retest(self):
+        r = self.sel()
+        if not r:
+            return
+        for k in ("nickname", "brand", "model", "notes", "bought_at", "price"):
+            self.v[k].set(r[k] or "")
+        self.v["labeled_gb"].set(f"{r['labeled_gb']:g}" if r["labeled_gb"] else "")
+        self.v["claimed_class"].set(r["claimed_class"] or "Unknown")
+        self.v["claimed_app"].set(r["claimed_app"] or APP_OPTIONS[0])
+        if r["color"]:
+            self.color = r["color"]; self.color_btn.configure(bg=self.color)
+        if r["photo_path"] and os.path.exists(r["photo_path"]):
+            self.photo_src = r["photo_path"]
+        self.update_art()
+        self.nb.select(self.tab_test)
+
+    def export_csv(self):
+        p = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="sd_card_catalog.csv",
+                                         filetypes=[("CSV", "*.csv")])
+        if p:
+            self.catalog.export_csv(p)
+            messagebox.showinfo(APP, f"Saved {p}")
+
+    def on_close(self):
+        if self.engine and self.engine.is_alive():
+            if not messagebox.askyesno(APP, "A test is running. Stop it and quit?"):
+                return
+            self.engine.stop()
+            self.engine.join(timeout=5)
+        self.destroy()
+
+
+# --------------------------------------------------------------------------
+def cli_test(path, gb):
+    """python flashproof.py --selftest <folder> [GB]  – quick engine check without GUI"""
+    q = queue.Queue()
+    eng = TestEngine(path, {"limit_bytes": int(gb * 1e9), "passes": 1, "iops": True, "cleanup": True}, q)
+    eng.start()
+    while True:
+        m = q.get()
+        if m["type"] == "progress":
+            print(f"\r{m['phase']:<28} {m['speed']:7.1f} MB/s  {m['done'] / max(1, m['total']) * 100:5.1f}%", end="")
+        elif m["type"] in ("done", "error"):
+            print()
+            if m["type"] == "error":
+                print(m["tb"]); return 1
+            r = m["result"]
+            print(judge(r, {}))
+            print(json.dumps({k: v for k, v in r.items() if "samples" not in k}, indent=1, default=str))
+            return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
+        sys.exit(cli_test(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 0.2))
+    if tk is None:
+        print("Tkinter is missing. On Raspberry Pi: sudo apt install python3-tk")
+        sys.exit(1)
+    App().mainloop()
