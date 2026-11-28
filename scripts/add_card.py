@@ -14,7 +14,8 @@ MAX_PER_USER_PER_DAY = 25
 STR_FIELDS = {"brand": 40, "model": 40, "claimed_class": 12, "claimed_app": 4, "bought_at": 40, "price": 20,
               "card_type": 6, "chip_maker": 40, "chip_name": 12, "chip_date": 10, "reader": 60, "os": 12,
               "fs_type": 12, "app_rating": 12, "speed_rating": 24, "verdict": 80, "grade": 1, "tested_on": 10,
-              "test_id": 32, "app_version": 10, "mode": 6, "source": 8}
+              "test_id": 32, "app_version": 10, "mode": 6, "source": 8,
+              "card_uid": 16, "uid_source": 8}
 NUM_FIELDS = ["labeled_gb", "shows_gb", "free_gb", "written_gb", "verified_gb", "coverage", "bad_mib", "bit_errors",
               "real_gb", "write_avg", "write_sustained", "write_min", "write_max", "read_avg", "read_min", "read_max",
               "iops_read", "iops_write", "passes", "duration_min"]
