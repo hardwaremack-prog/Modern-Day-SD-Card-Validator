@@ -35,7 +35,11 @@ canvas{width:100%;height:220px;background:#0b0f19;border-radius:12px;margin-top:
 table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px solid var(--line)}td:first-child{color:var(--mut);width:190px}
 .hidden{display:none}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .opt{display:flex;gap:16px;flex-wrap:wrap;color:#c3cee0;margin-top:12px}.opt label{flex-direction:row;align-items:center;color:#c3cee0;font-weight:500;font-size:14px}
-#preview svg{width:100%}
+#preview{position:relative}#preview svg{width:100%;display:block}
+#preview img{width:100%;aspect-ratio:520/700;object-fit:cover;border-radius:14px;display:block}
+.garr{position:absolute;bottom:8px;width:30px;height:30px;border-radius:50%;border:1px solid #4ea1ff;background:#101828d9;color:#fff;font-size:13px;cursor:pointer;padding:0}
+.garr:hover{background:#2563eb}.garr.l{left:6px}.garr.r{right:6px}
+.gcnt{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);background:#101828d9;color:#fff;font-size:12px;padding:1px 8px;border-radius:9px}
 .scanbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#0f1a30;border:1px solid #2a3f66;border-radius:14px;padding:12px 14px;margin-top:12px}
 .scanbar .btn{padding:9px 14px;font-size:14px}.scanbar b{font-size:15px}
 #scanStatus{color:var(--mut);font-size:14px}#scanOut{margin:10px 0 0;padding-left:20px;color:#c9d6ea;font-size:14px}#scanOut li{margin:2px 0}
@@ -148,7 +152,15 @@ function cardSVG(c, ribbon){
   return `<svg viewBox="0 0 520 700" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,Arial,sans-serif"><path d="M40 40H380L480 140V660H40Z" fill="${shade(rgb,1)}" stroke="${shade(rgb,.55)}" stroke-width="5" stroke-linejoin="round"/>${pads}<rect x="28" y="200" width="14" height="80" fill="${shade(rgb,.7)}"/><rect x="24" y="210" width="20" height="30" rx="3" fill="#e6e6e6"/><rect x="62" y="160" width="396" height="400" rx="18" fill="${panel}"/><text x="260" y="236" font-size="${bs}" font-weight="800" text-anchor="middle" fill="${ink}">${brand}</text><text x="260" y="270" font-size="22" text-anchor="middle" fill="${ink}" opacity=".85">${esc((c.model||"").slice(0,26))}</text><text x="260" y="${330+ss*.6}" font-size="${ss}" font-weight="900" text-anchor="middle" fill="${ink}">${size}</text><text x="260" y="452" font-size="32" font-weight="800" text-anchor="middle" fill="${ink}">${type}</text>${b}${rib}</svg>`;
 }
 function meta(){ return {brand:$("brand").value.trim(), model:$("model").value.trim(), labeled_gb:+$("gb").value||0, claimed_class:$("cls").value, claimed_app:$("appc").value, color:$("color").value, bought_at:$("store").value.trim(), price:$("price").value.trim()}; }
-function preview(){ $("preview").innerHTML = cardSVG(meta()); }
+const PHOTOS = []; let gIdx = -1;   // -1 = the drawn card picture
+function preview(){
+  const items = [...PHOTOS.map(u => ({img: u})), {svg: true}];
+  if (gIdx < 0 || gIdx >= items.length) gIdx = items.length - 1;
+  const it = items[gIdx];
+  $("preview").innerHTML = (it.svg ? cardSVG(meta()) : `<img src="${it.img}" alt="card photo">`) +
+    (items.length > 1 ? `<button class="garr l" onclick="gStep(-1)" title="Previous picture">◀</button><span class="gcnt">${gIdx + 1}/${items.length}</span><button class="garr r" onclick="gStep(1)" title="Next picture">▶</button>` : "");
+}
+function gStep(d){ const n = PHOTOS.length + 1; gIdx = ((gIdx + d) % n + n) % n; preview(); }
 ["brand","model","gb","cls","appc","color"].forEach(id => $(id).addEventListener("input", preview)); preview();
 
 /* ---------- test pattern ---------- */
@@ -398,6 +410,7 @@ let tessLoading = null;
 function loadTess(){ return tessLoading ||= new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"; sc.onload = ok; sc.onerror = () => bad(new Error("couldn't load the label reader")); document.head.appendChild(sc); }); }
 async function scanImage(src){
   scanLines.length = 0; sStat("Reading the label…");
+  PHOTOS.push(src); gIdx = PHOTOS.length - 1; preview();
   const img = new Image(); img.src = src; await img.decode();
   const W = Math.min(2400, Math.max(1600, img.naturalWidth)), H = Math.round(img.naturalHeight * W / img.naturalWidth);
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d"); g.drawImage(img, 0, 0, W, H);
