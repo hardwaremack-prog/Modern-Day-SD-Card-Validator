@@ -1206,6 +1206,16 @@ def std_size_gb(nbytes):
     return round(gb)
 
 
+def _edits(a, b):
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
 def parse_label_text(text):
     """Pick out brand, line, size, speed marks from OCR'd label text."""
     out = {}
@@ -1215,6 +1225,13 @@ def parse_label_text(text):
         if any(k in low for k in keys):
             out["brand"] = name
             break
+    if "brand" not in out:                       # forgive OCR typos like "SanDlsk"
+        words = set(re.findall(r"[a-z]{4,}", low))
+        for name, keys in LABEL_BRANDS:
+            k = keys[0].replace(" ", "")
+            if len(k) >= 5 and any(abs(len(w) - len(k)) <= 1 and _edits(w, k) <= (2 if len(k) >= 7 else 1) for w in words):
+                out["brand"] = name
+                break
     for m in LABEL_MODELS:
         if re.search(r"(?<![a-z])" + re.escape(m.lower()) + r"(?![a-z])", low):
             out["model"] = m
