@@ -332,9 +332,14 @@ const STD = [1,2,4,8,16,32,64,128,200,256,400,512,1000,1500,2000];
 const BRANDS = [["SanDisk",["sandisk","san disk"]],["Samsung",["samsung"]],["Lexar",["lexar"]],["Kingston",["kingston"]],["PNY",["pny"]],["Transcend",["transcend"]],["Sony",["sony"]],["Kioxia",["kioxia"]],["Toshiba",["toshiba"]],["Silicon Power",["silicon power","silicon-power","siliconpower"]],["Patriot",["patriot"]],["Gigastone",["gigastone"]],["Integral",["integral"]],["Verbatim",["verbatim"]],["Netac",["netac"]],["TeamGroup",["teamgroup","team group"]],["ADATA",["adata"]],["Delkin",["delkin"]],["ProGrade",["prograde"]],["Angelbird",["angelbird"]],["Western Digital",["western digital","wd purple"]],["Nextorage",["nextorage"]],["OWC",["owc"]],["Kodak",["kodak"]],["Lenovo",["lenovo"]],["Xiaomi",["xiaomi"]],["Amazon Basics",["amazon basics","amazonbasics"]],["Micro Center",["micro center","microcenter"]],["Inland",["inland"]],["Strontium",["strontium"]],["Emtec",["emtec"]],["Hiksemi",["hiksemi"]],["Hikvision",["hikvision"]],["Panasonic",["panasonic"]],["Sabrent",["sabrent"]],["Vansuny",["vansuny"]],["Gigabyte",["gigabyte"]]];
 const MODELS = ["Extreme PRO","Extreme Plus","Extreme","Ultra Plus","Ultra","High Endurance","Max Endurance","PRO Endurance","PRO Plus","EVO Plus","EVO Select","Canvas Select Plus","Canvas Go! Plus","Canvas React Plus","Canvas Select","Industrial","PLAY","Professional","SILVER","GOLD","Pro Elite","Elite","EXCEED","Purple","Endurance","Nintendo Switch","Gaming","Ultimate","Premier Pro","High Performance"];
 const rx = s => s.replace(/[.*+?^${}()|[\]\\!]/g, "\\$&");
+function edits(a, b){ let prev = [...Array(b.length + 1).keys()]; for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] !== b[j - 1]))); prev = cur; } return prev[b.length]; }
 function parseLabel(text){
   const out = {}, t = " " + String(text || "").replace(/\s+/g, " ") + " ", low = t.toLowerCase(), up = t.toUpperCase();
   for (const [n, ks] of BRANDS) if (ks.some(k => low.includes(k))) { out.brand = n; break; }
+  if (!out.brand) {   // forgive OCR typos like "SanDlsk"
+    const words = new Set(low.match(/[a-z]{4,}/g) || []);
+    for (const [n, ks] of BRANDS) { const k = ks[0].replace(/ /g, ""); if (k.length >= 5 && [...words].some(w => Math.abs(w.length - k.length) <= 1 && edits(w, k) <= (k.length >= 7 ? 2 : 1))) { out.brand = n; break; } }
+  }
   for (const m of MODELS) if (new RegExp("(?<![a-z])" + rx(m.toLowerCase()) + "(?![a-z])").test(low)) { out.model = m; break; }
   const sizes = [];
   for (const mm of t.matchAll(/(\d{1,4}(?:[.,]\d)?)\s*([GT])\s*[B8]/gi)) { const v = parseFloat(mm[1].replace(",", ".")), T = mm[2].toUpperCase() === "T", gb = T ? v * 1000 : v; if (STD.includes(gb) || (T && v <= 2)) sizes.push(gb); }
@@ -397,8 +402,9 @@ async function scanImage(src){
   try {
     await loadTess();
     const worker = await Tesseract.createWorker("eng", 1, {logger: m => { if (m.status === "recognizing text") sStat(`Reading the label… ${Math.round(m.progress * 100)}%`); }});
-    await worker.setParameters({tessedit_pageseg_mode: "11"});
-    for (const c of [gray, inv]) text += "\n" + (await worker.recognize(c)).data.text;
+    const plain = document.createElement("canvas"); plain.width = W; plain.height = H; const gp = plain.getContext("2d"); gp.filter = "grayscale(1)"; gp.drawImage(cv, 0, 0);
+    for (const [c, psm] of [[gray, "11"], [inv, "11"], [plain, "6"], [plain, "11"]]) { await worker.setParameters({tessedit_pageseg_mode: psm}); text += "\n" + (await worker.recognize(c)).data.text; }
+    window.__lastOCR = text;
     await worker.terminate();
   } catch (e) { sOut("Couldn't read the label text: " + e.message, "bad"); }
   const f = parseLabel(text);
