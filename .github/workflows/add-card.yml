@@ -1,0 +1,51 @@
+name: Add card to community database
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: card-database
+  cancel-in-progress: false
+
+jobs:
+  add-card:
+    if: startsWith(github.event.issue.title, '[card-result]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check the result
+        id: check
+        run: python scripts/add_card.py
+
+      - name: Save to the database
+        if: steps.check.outputs.status == 'ok'
+        run: |
+          git config user.name "card-database-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/cards.json
+          git commit -m "Add card result from issue #${{ github.event.issue.number }}"
+          for i in 1 2 3 4 5; do
+            git pull --rebase && git push && break
+            sleep 5
+          done
+
+      - name: Reply and close
+        if: always() && steps.check.outputs.status != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ steps.check.outputs.message }}
+          NUM: ${{ github.event.issue.number }}
+          REASON: ${{ steps.check.outputs.status == 'ok' && 'completed' || 'not planned' }}
+        run: |
+          gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY" --body "$MSG"
+          gh issue close "$NUM" --repo "$GITHUB_REPOSITORY" --reason "$REASON"
