@@ -36,6 +36,12 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
 .hidden{display:none}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .opt{display:flex;gap:16px;flex-wrap:wrap;color:#c3cee0;margin-top:12px}.opt label{flex-direction:row;align-items:center;color:#c3cee0;font-weight:500;font-size:14px}
 #preview svg{width:100%}
+.scanbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#0f1a30;border:1px solid #2a3f66;border-radius:14px;padding:12px 14px;margin-top:12px}
+.scanbar .btn{padding:9px 14px;font-size:14px}.scanbar b{font-size:15px}
+#scanStatus{color:var(--mut);font-size:14px}#scanOut{margin:10px 0 0;padding-left:20px;color:#c9d6ea;font-size:14px}#scanOut li{margin:2px 0}
+#scanOut .bad{color:var(--bad)}#scanOut .good{color:var(--good)}
+.cam{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:30;flex-direction:column;gap:14px}
+.cam.on{display:flex}.cam video{max-width:92vw;max-height:70vh;border-radius:14px;background:#000}
 @media(max-width:820px){.form{grid-template-columns:1fr 1fr}.grid2{grid-template-columns:1fr}#preview{display:none}.steps,.live{grid-template-columns:1fr 1fr}}
 </style>
 </head>
@@ -53,6 +59,11 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
 <div id="app">
 <div class="panel">
   <b style="font-size:17px">1 · What does the label say?</b> <span style="color:var(--mut)">(this goes on the card's page if you share)</span>
+  <div class="scanbar"><b>🔍 Scan card</b><span style="color:var(--mut);font-size:14px">fill this in automatically:</span>
+    <button class="btn pri" id="scanPhoto">📷 Photo of the label</button><button class="btn" id="scanCam">📸 Webcam</button>
+    <button class="btn" id="scanCard">💾 Read the card</button><span id="scanStatus"></span>
+    <input type="file" id="photoIn" accept="image/*" capture="environment" class="hidden"></div>
+  <ul id="scanOut" class="hidden"></ul>
   <div class="grid2" style="margin-top:12px">
     <div>
       <div class="form">
@@ -97,6 +108,8 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
 </div>
 
 <div class="panel hidden" id="result"></div>
+<div class="cam" id="camBox"><video id="camVid" autoplay playsinline></video><div class="row"><button class="btn pri" id="camSnap">📸 Snap</button><button class="btn" id="camClose">Cancel</button></div>
+<span style="color:#c9d6ea">Hold the card close to the camera, label facing it, nice and bright.</span></div>
 
 <div class="note">💡 <b>Tips.</b> Bigger cards take a while (roughly 15–60 min for 64 GB). Keep this tab open and the computer awake. Speeds measured in a browser are close but not perfect. The <a href="./#join">free app</a> measures them exactly and also does the A1/A2 test.</div>
 </div>
@@ -171,7 +184,7 @@ $("go").onclick = async () => {
   const m = meta();
   if (!m.brand || !m.labeled_gb) { alert("Please type at least the brand and the size printed on the card."); return; }
   let picked;
-  try { picked = await pickDir(); } catch (e) { if (e.name !== "AbortError") alert("Couldn't open that folder: " + e.message + "\n\nIf Chrome says it contains system files, make a new folder on the SD card and pick that folder instead."); return; }
+  try { picked = PRE && (await PRE.root.queryPermission({mode: "readwrite"})) === "granted" ? {root: PRE.root, dir: await PRE.root.getDirectoryHandle(DIR, {create: true})} : await pickDir(); } catch (e) { if (e.name !== "AbortError") alert("Couldn't open that folder: " + e.message + "\n\nIf Chrome says it contains system files, make a new folder on the SD card and pick that folder instead."); return; }
   const quick = document.querySelector("input[name=mode]:checked").value === "quick";
   S = {meta: m, quick, limit: quick ? (+$("qgb").value || 2) * 1e9 : Infinity, session: crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 || 1,
        picked, files: [], written: 0, wtime: 0, wwin: [], rtime: 0, rwin: [], read: 0, good: 0, bad: 0, bits: 0, alias: 0, stale: 0, blank: 0, unread: 0, firstBad: null, reinsert: false};
@@ -313,6 +326,116 @@ function finish(){
   if ($("shareBtn")) $("shareBtn").onclick = share;
   $("saveBtn").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(S.payload, null, 1)], {type: "application/json"})); a.download = `sd-card-${(m.brand + "-" + m.labeled_gb + "GB").replace(/[^\w-]+/g, "_")}.json`; a.click(); };
 }
+
+/* ---------- scan: fill in the label details automatically ---------- */
+const STD = [1,2,4,8,16,32,64,128,200,256,400,512,1000,1500,2000];
+const BRANDS = [["SanDisk",["sandisk","san disk"]],["Samsung",["samsung"]],["Lexar",["lexar"]],["Kingston",["kingston"]],["PNY",["pny"]],["Transcend",["transcend"]],["Sony",["sony"]],["Kioxia",["kioxia"]],["Toshiba",["toshiba"]],["Silicon Power",["silicon power","silicon-power","siliconpower"]],["Patriot",["patriot"]],["Gigastone",["gigastone"]],["Integral",["integral"]],["Verbatim",["verbatim"]],["Netac",["netac"]],["TeamGroup",["teamgroup","team group"]],["ADATA",["adata"]],["Delkin",["delkin"]],["ProGrade",["prograde"]],["Angelbird",["angelbird"]],["Western Digital",["western digital","wd purple"]],["Nextorage",["nextorage"]],["OWC",["owc"]],["Kodak",["kodak"]],["Lenovo",["lenovo"]],["Xiaomi",["xiaomi"]],["Amazon Basics",["amazon basics","amazonbasics"]],["Micro Center",["micro center","microcenter"]],["Inland",["inland"]],["Strontium",["strontium"]],["Emtec",["emtec"]],["Hiksemi",["hiksemi"]],["Hikvision",["hikvision"]],["Panasonic",["panasonic"]],["Sabrent",["sabrent"]],["Vansuny",["vansuny"]],["Gigabyte",["gigabyte"]]];
+const MODELS = ["Extreme PRO","Extreme Plus","Extreme","Ultra Plus","Ultra","High Endurance","Max Endurance","PRO Endurance","PRO Plus","EVO Plus","EVO Select","Canvas Select Plus","Canvas Go! Plus","Canvas React Plus","Canvas Select","Industrial","PLAY","Professional","SILVER","GOLD","Pro Elite","Elite","EXCEED","Purple","Endurance","Nintendo Switch","Gaming","Ultimate","Premier Pro","High Performance"];
+const rx = s => s.replace(/[.*+?^${}()|[\]\\!]/g, "\\$&");
+function parseLabel(text){
+  const out = {}, t = " " + String(text || "").replace(/\s+/g, " ") + " ", low = t.toLowerCase(), up = t.toUpperCase();
+  for (const [n, ks] of BRANDS) if (ks.some(k => low.includes(k))) { out.brand = n; break; }
+  for (const m of MODELS) if (new RegExp("(?<![a-z])" + rx(m.toLowerCase()) + "(?![a-z])").test(low)) { out.model = m; break; }
+  const sizes = [];
+  for (const mm of t.matchAll(/(\d{1,4}(?:[.,]\d)?)\s*([GT])\s*[B8]/gi)) { const v = parseFloat(mm[1].replace(",", ".")), T = mm[2].toUpperCase() === "T", gb = T ? v * 1000 : v; if (STD.includes(gb) || (T && v <= 2)) sizes.push(gb); }
+  if (sizes.length) out.labeled_gb = Math.max(...sizes);
+  const v = [...up.matchAll(/(?<![A-Z0-9])V\s?(90|60|30|10|6)(?![0-9])/g)].map(m => +m[1]);
+  if (v.length) out.claimed_class = "V" + Math.max(...v);
+  else if (/(?<![A-Z0-9])U\s?3(?![0-9])/.test(up)) out.claimed_class = "U3";
+  else if (/(?<![A-Z0-9])U\s?1(?![0-9])/.test(up)) out.claimed_class = "U1";
+  else if (/CLASS\s?10|(?<![A-Z0-9])C\s?10(?![0-9])/.test(up)) out.claimed_class = "Class 10";
+  const a = [...up.matchAll(/(?<![A-Z0-9])A\s?([12])(?![0-9])/g)].map(m => m[1]); if (a.length) out.claimed_app = "A" + a.sort().pop();
+  for (const k of ["SDXC", "SDHC", "SDUC"]) if (up.replace(/ /g, "").includes(k)) out.card_type = k;
+  const sp = [...up.matchAll(/(\d{2,3})\s*MB\s*\/?\s*S/g)].map(m => +m[1]); if (sp.length) out.label_speed = Math.max(...sp);
+  return out;
+}
+let PRE = null, colorTouched = false;
+$("color").addEventListener("input", () => colorTouched = true);
+const scanLines = [];
+function sOut(line, cls){ scanLines.push([line, cls]); $("scanOut").classList.remove("hidden"); $("scanOut").innerHTML = scanLines.map(([l, c]) => `<li class="${c || ""}">${esc(l)}</li>`).join(""); }
+function sStat(t){ $("scanStatus").textContent = t; }
+function fill(f){
+  const done = [];
+  if (f.brand && !$("brand").value.trim()) { $("brand").value = f.brand; done.push("brand"); }
+  if (f.model && !$("model").value.trim()) { $("model").value = f.model; done.push("line"); }
+  if (f.labeled_gb && !$("gb").value) { $("gb").value = f.labeled_gb; done.push("size"); }
+  if (f.claimed_class && $("cls").value === "Unknown") { $("cls").value = f.claimed_class; done.push("speed mark"); }
+  if (f.claimed_app && !$("appc").value) { $("appc").value = f.claimed_app; done.push("app class"); }
+  if (f.color && !colorTouched) { $("color").value = f.color; done.push("color"); }
+  preview();
+  if (done.length) sOut("Filled in: " + done.join(", ") + ". (Anything you already typed was left alone.)", "good");
+  community();
+}
+async function community(){
+  const b = $("brand").value.trim().toLowerCase(), gb = +$("gb").value || 0; if (!b) return;
+  try {
+    const rows = await (await fetch("cards.json?" + Date.now())).json();
+    const m = rows.filter(r => (r.brand || "").trim().toLowerCase() === b && (!gb || +r.labeled_gb === gb));
+    if (!m.length) { sOut(`Community: no tests of ${$("brand").value} ${gb ? gb + " GB" : ""} yet. Yours could be the first!`); return; }
+    const fk = m.filter(r => r.fake).length, ok = m.filter(r => !r.fake), med = a => { a = a.slice().sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+    sOut(`Community: ${m.length} full test(s) of this card. Median write ${med(ok.map(r => r.write_avg)).toFixed(0)} / read ${med(ok.map(r => r.read_avg)).toFixed(0)} MB/s` + (fk ? `. 🚨 ${fk} FAKE reported` : ""), fk ? "bad" : "");
+  } catch (e) {}
+}
+function photoColor(cv){
+  const g = cv.getContext("2d"), w = cv.width, h = cv.height, d = g.getImageData(Math.floor(w * .33), Math.floor(h * .3), Math.floor(w * .34), Math.floor(h * .4)).data, cnt = new Map();
+  for (let i = 0; i < d.length; i += 16) { const k = (d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | (d[i + 2] >> 4); cnt.set(k, (cnt.get(k) || 0) + 1); }
+  const top = [...cnt.entries()].sort((a, b) => b[1] - a[1]);
+  for (const [k] of top) { const r = (k >> 8 & 15) * 17, gg = (k >> 4 & 15) * 17, b = (k & 15) * 17, mx = Math.max(r, gg, b), mn = Math.min(r, gg, b); if ((mx > 235 && mn > 215) || mx < 25) continue; return "#" + [r, gg, b].map(x => x.toString(16).padStart(2, "0")).join(""); }
+  return null;
+}
+let tessLoading = null;
+function loadTess(){ return tessLoading ||= new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"; sc.onload = ok; sc.onerror = () => bad(new Error("couldn't load the label reader")); document.head.appendChild(sc); }); }
+async function scanImage(src){
+  scanLines.length = 0; sStat("Reading the label…");
+  const img = new Image(); img.src = src; await img.decode();
+  const W = Math.min(2400, Math.max(1600, img.naturalWidth)), H = Math.round(img.naturalHeight * W / img.naturalWidth);
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d"); g.drawImage(img, 0, 0, W, H);
+  const col = photoColor(cv); if (col) sOut("Card color from the photo: " + col);
+  const gray = document.createElement("canvas"); gray.width = W; gray.height = H; const gg = gray.getContext("2d"); gg.filter = "grayscale(1) contrast(1.6)"; gg.drawImage(cv, 0, 0);
+  const inv = document.createElement("canvas"); inv.width = W; inv.height = H; const gi = inv.getContext("2d"); gi.filter = "grayscale(1) contrast(1.6) invert(1)"; gi.drawImage(cv, 0, 0);
+  let text = "";
+  try {
+    await loadTess();
+    const worker = await Tesseract.createWorker("eng", 1, {logger: m => { if (m.status === "recognizing text") sStat(`Reading the label… ${Math.round(m.progress * 100)}%`); }});
+    await worker.setParameters({tessedit_pageseg_mode: "11"});
+    for (const c of [gray, inv]) text += "\n" + (await worker.recognize(c)).data.text;
+    await worker.terminate();
+  } catch (e) { sOut("Couldn't read the label text: " + e.message, "bad"); }
+  const f = parseLabel(text);
+  const names = {brand: "brand", model: "line", labeled_gb: "size", claimed_class: "speed mark", claimed_app: "app class", card_type: "type", label_speed: "speed"}, unit = {labeled_gb: " GB", label_speed: " MB/s"};
+  if (Object.keys(f).length) sOut("From the label: " + Object.entries(f).map(([k, v]) => `${names[k]} ${v}${unit[k] || ""}`).join(", "));
+  else if (text.trim()) sOut("Read some text but couldn't spot the brand or size. Try a closer, sharper photo.", "bad");
+  if (col) f.color = col;
+  sStat("Done ✔"); fill(f);
+}
+$("scanPhoto").onclick = () => $("photoIn").click();
+$("photoIn").onchange = e => { const f = e.target.files[0]; if (f) scanImage(URL.createObjectURL(f)); e.target.value = ""; };
+let camStream = null;
+$("scanCam").onclick = async () => {
+  try { camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment", width: {ideal: 1920}, height: {ideal: 1080}}}); }
+  catch (e) { alert("Couldn't open a camera: " + e.message); return; }
+  $("camVid").srcObject = camStream; $("camBox").classList.add("on");
+};
+function camStop(){ if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; $("camBox").classList.remove("on"); }
+$("camClose").onclick = camStop;
+$("camSnap").onclick = () => { const v = $("camVid"), c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0); camStop(); scanImage(c.toDataURL("image/png")); };
+$("scanCard").onclick = async () => {
+  let root; try { root = await showDirectoryPicker({id: "sdcard", mode: "readwrite", startIn: "desktop"}); } catch (e) { return; }
+  PRE = {root}; scanLines.length = 0; sStat("Looking at the card…");
+  const names = new Set(); for await (const [n] of root.entries()) names.add(n.toLowerCase());
+  const hints = [];
+  if ((names.has("config.txt") && names.has("cmdline.txt")) || names.has("bootcode.bin") || names.has("start4.elf")) hints.push("Raspberry Pi boot card");
+  if (names.has("dcim")) hints.push("camera / phone photos (DCIM)");
+  if (names.has("nintendo")) hints.push("Nintendo Switch");
+  if (names.has("android") || names.has("lost.dir")) hints.push("Android phone/tablet");
+  if ([...names].some(n => /^(normal|event|dashcam|movie)/.test(n))) hints.push("dashcam");
+  if (names.has("retroarch") || names.has("roms")) hints.push("retro gaming handheld");
+  sOut(`Card picked: ${root.name ? `"${root.name}"` : "your card"} (${names.size} item${names.size === 1 ? "" : "s"} on it). It will be used for the test, so there's no need to pick it again.`, "good");
+  if (hints.length) sOut("Looks like it's used for: " + hints.join(", "));
+  const f = parseLabel(root.name); if (f.brand) sOut("Brand from the card's name: " + f.brand);
+  sOut("A browser can't read the card's size or chip ID. Add a photo of the label (or use the free app) to fill in more.");
+  sStat("Done ✔"); fill(f);
+};
 
 /* ---------- share (same fingerprint as the app: sorted keys, ASCII-escaped) ---------- */
 function canon(o){ const s = {}; Object.keys(o).filter(k => k !== "check").sort().forEach(k => s[k] = o[k]); return JSON.stringify(s).replace(/[\u0080-￿]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")); }
