@@ -37,8 +37,8 @@ def validate(p, db, user):
     if not (p.get("full_test") is True and p.get("mode") == "full"):
         errs.append("Only FULL bit-by-bit tests are accepted (quick tests can miss fake cards).")
     if not (p.get("source") == "raw" and p.get("destructive") is True):
-        errs.append("Only DESTRUCTIVE whole-card tests are accepted. In the app, tick '⚠ Destructive full-card test' "
-                    "and test the card again. It wipes the card and checks every bit.")
+        errs.append("Only DESTRUCTIVE whole-card tests are accepted. In the app, tick '⚠ Full-card test' and test the card again. "
+                    "It erases the card's data (it doesn't harm the card) and checks 100% of it.")
     for k in NUM_FIELDS:
         if not isinstance(p.get(k), (int, float)) or isinstance(p.get(k), bool) or p[k] < 0:
             errs.append(f"Field '{k}' is missing or not a number.")
