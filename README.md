@@ -23,6 +23,17 @@
 
 Flash prices keep going up, and fake SD cards are everywhere: a "1 TB" card that really holds 64 GB, or a "V30" card that crawls. **This is a free tool and a friendly community that finds out the truth.** Test your card bit by bit, see the real capacity and real speeds, and share the result with **The Flash Standard**, an open database where everyone can compare cards and chat about them.
 
+## 🍓 Best test bench: a Raspberry Pi
+
+Any Windows PC or Linux computer works, but **a Raspberry Pi gives the most genuine, authentic test**:
+
+- **No card reader in the way.** The Pi's built-in slot wires the card straight to the processor. A USB card reader sits in the middle and can slow things down, hide errors, or make the same card look different from reader to reader.
+- **It reads the card's chip ID.** Only a built-in slot can read the card's permanent chip ID: the real maker, model name, manufacture date and serial number. USB readers hide it. A fake labeled "SanDisk" often shows a different maker in its chip ID.
+- **Everyone's results line up.** Pis are the same everywhere, so results from different people can be compared fairly. That's what makes The Flash Standard a real standard. Pi built-in slot results get a 🍓 on the website.
+- **Cheap, and no extra reader needed.** A Raspberry Pi 400 is sometimes on sale for around $39 with a 32 GB card. With **RAM test mode** the Pi runs from memory, so you take out the boot card and test card after card in the built-in slot.
+
+> One honest note: the built-in slot has a top speed (about 40–50 MB/s on a Pi 4/400, about 90–100 MB/s on a Pi 5/500). Faster cards show that top speed, so for top-speed bragging rights a fast USB 3 reader can show more. For capacity, errors, fakes and the chip ID, the Pi is the most trustworthy.
+
 ## ⚡ Easy install
 
 ### 🧪 No install: test right in your browser
