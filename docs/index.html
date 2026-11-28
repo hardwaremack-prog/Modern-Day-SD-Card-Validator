@@ -93,8 +93,8 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <section class="hero">
   <div>
     <h1>Real SD cards.<br><span>Real results.</span></h1>
-    <p class="lead">Flash keeps getting more expensive, and fake cards are everywhere. This page shows what SD cards really hold and how fast they really are, measured by people like you with a <b>full bit-by-bit test</b>.</p>
-    <div class="pills"><span class="pill">✅ Every bit written &amp; read back</span><span class="pill">🕵️ Fake capacity caught</span><span class="pill">🚫 No ads, no sponsors</span><span class="pill">📂 Open data</span></div>
+    <p class="lead">Flash keeps getting more expensive, and fake cards are everywhere. This page shows what SD cards really hold and how fast they really are, measured by people like you with a <b>destructive whole-card test</b> that checks every single bit.</p>
+    <div class="pills"><span class="pill">✅ Every bit of the whole card checked</span><span class="pill">🕵️ Fake capacity caught</span><span class="pill">🚫 No ads, no sponsors</span><span class="pill">📂 Open data</span></div>
     <div class="btns"><a class="btn pri" href="test.html">🧪 Test a card now, in your browser</a><a class="btn" href="#join">⬇ Get the free app</a><a class="btn" href="#cards">Browse cards</a><a class="btn" id="chatBtn" href="#">💬 Say hi</a></div>
   </div>
   <div class="heroart" id="heroart"></div>
@@ -128,8 +128,8 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <h2 id="join">Add your card in 3 steps</h2>
 <p class="sub">It's free, it works on Windows and Raspberry Pi, and it never touches your own files.</p>
 <div class="steps">
-  <div class="step"><div class="n">1</div><h3>Open the tester</h3><p><a href="test.html"><b>Test right in Chrome or Edge</b></a> with nothing to install, or use the one-line app installer below for the most accurate speeds.</p></div>
-  <div class="step"><div class="n">2</div><h3>Run a full test</h3><p>Type in what the label says, pick <b>Full test</b>, then press Start. Go get a coffee.</p></div>
+  <div class="step"><div class="n">1</div><h3>Install the free app</h3><p>Use the one-line installer below for Windows or Raspberry Pi. (Just curious? <a href="test.html">Try the browser tester</a>, but its results stay private.)</p></div>
+  <div class="step"><div class="n">2</div><h3>Run the destructive test</h3><p>Press <b>Scan card</b>, tick <b>⚠ Destructive full-card test</b>, then press Start. It wipes the card and checks <b>every bit</b>. Go get a coffee.</p></div>
   <div class="step"><div class="n">3</div><h3>Press "Create"</h3><p>Your browser opens a ready-made post. Click <b>Create</b>, and a bot checks it and adds it here.</p></div>
 </div>
 <h3 style="margin:26px 0 0">🪟 Windows 10/11 (paste in PowerShell)</h3>
@@ -141,7 +141,7 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <h2>How the data stays honest</h2>
 <p class="sub">Nobody pays to be on this page, and nobody can buy a better score.</p>
 <div class="honest">
-  <div><b>Full tests only.</b> Quick tests can miss fake cards, so the app only lets you share a test that wrote and read back at least 95% of the card.</div>
+  <div><b>Destructive whole-card tests only.</b> Only tests that wiped the card and checked every bit of it can be shared. Quick tests, free-space tests and browser tests stay private.</div>
   <div><b>Tamper check.</b> Each result carries a fingerprint. If anyone edits the numbers, the bot rejects it.</div>
   <div><b>Sanity checks.</b> Impossible speeds, sizes that don't add up, or a test that finished too fast all get turned away.</div>
   <div><b>Everything is public.</b> Every entry links to its submission and the person who sent it. The raw data is in <a href="cards.json">cards.json</a> for anyone to check.</div>
@@ -224,7 +224,7 @@ function render(){
   gs.sort(by[sort]);
   const maxW = Math.max(100, ...GROUPS.map(g => g.r), ...GROUPS.map(g => g.w));
   const el = document.getElementById("grid");
-  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Run a full test on any SD card you own, right in your browser or with the free app, then press <strong>Create</strong> to share it.<br><br><a class="btn pri" href="test.html">🧪 Test the first card</a> <a class="btn" href="#join">⬇ Get the app</a></div>`; return; }
+  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Run the <strong>destructive whole-card test</strong> in the free app on any SD card you can wipe, then press <strong>Create</strong> to share it.<br><br><a class="btn pri" href="#join">⬇ Get the free app</a> <a class="btn" href="test.html">🧪 Try the browser tester</a></div>`; return; }
   if (!gs.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing matches.</b>Try another search, or test that card and add it!</div>`; return; }
   el.innerHTML = gs.map((g, i) => { const [cls, txt] = status(g); return `
     <div class="cm" data-k="${esc(g.key)}">

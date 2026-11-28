@@ -54,7 +54,7 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
 <nav><a class="brand" href="./"><img src="assets/logo.svg" alt="">The Flash Standard</a><span class="sp"></span><a class="l" href="./#cards">Cards</a><a class="l" href="./#join">Get the app</a></nav>
 
 <h1>🧪 Test your SD card right here</h1>
-<p class="lead">No install needed. This page fills your card's free space with unique data, then reads every bit back. It shows the <b>real capacity</b>, the <b>real speeds</b>, and whether the card is <b>fake</b>. Your own files on the card are not touched.</p>
+<p class="lead">No install needed. This page fills your card's free space with unique data, then reads every bit back. It shows the <b>real capacity</b>, the <b>real speeds</b>, and whether the card is <b>fake</b>. Your own files on the card are not touched. <span style="color:var(--mut)">(Browser results are for you only. To add a card to the public database, use the free app's destructive whole-card test.)</span></p>
 
 <div id="unsupported" class="warnbox hidden">
   <b>This browser can't write to SD cards.</b> Use <b>Google Chrome</b> or <b>Microsoft Edge</b> on a computer (Windows, Mac, Linux or Raspberry Pi). Phones, Firefox and Safari don't allow it. You can also <a href="./#join">install the free app</a>, which is the most accurate way.
@@ -81,8 +81,8 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
         <label>Price paid<input id="price" placeholder="$12.99"></label>
       </div>
       <div class="opt">
-        <label><input type="radio" name="mode" value="full" checked>&nbsp;Full test, every bit of free space (can be shared)</label>
-        <label><input type="radio" name="mode" value="quick">&nbsp;Quick test, first&nbsp;<input id="qgb" type="number" value="2" min="1" style="width:70px;padding:5px 8px">&nbsp;GB (not shared)</label>
+        <label><input type="radio" name="mode" value="full" checked>&nbsp;Full test, every bit of free space</label>
+        <label><input type="radio" name="mode" value="quick">&nbsp;Quick test, first&nbsp;<input id="qgb" type="number" value="2" min="1" style="width:70px;padding:5px 8px">&nbsp;GB</label>
         <label><input type="checkbox" id="cleanup" checked>&nbsp;Delete test files when done</label>
       </div>
     </div>
@@ -337,7 +337,7 @@ function finish(){
     ["Measured class", speedRating(wSus)], ["Time", new Date(S.duration * 1000).toISOString().slice(11, 19)]];
   $("result").innerHTML = `<div class="grid2"><div><div class="big ${cls}">${esc(verdict)}</div><div class="${cls}" style="margin-bottom:10px">Grade ${grade}${score != null ? ` (score ${score}/100)` : ""}</div>
     <ul>${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul><table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
-    <div class="row" style="margin-top:16px">${fullTest ? `<button class="btn pri" id="shareBtn">⬆ Share with The Flash Standard</button>` : `<span style="color:var(--mut)">Only full tests with the card re-inserted can be shared.</span>`}
+    <div class="row" style="margin-top:16px"><span style="color:var(--mut);max-width:520px">Results from the browser stay private. The public database only accepts <b>destructive whole-card tests</b> from the <a href="./#join">free app</a>, which wipe the card and check every bit.</span>
     <button class="btn" id="saveBtn">💾 Save result</button><button class="btn" onclick="location.reload()">🔁 Test another card</button></div></div><div>${cardSVG(m, ribbon)}</div></div>`;
   $("result").classList.remove("hidden"); $("result").scrollIntoView({behavior: "smooth"});
   live("Done", null, null, 1); $("go").disabled = false;
