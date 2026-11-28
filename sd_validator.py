@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.3"
+VERSION = "1.4"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -1814,6 +1814,8 @@ class App(tk.Tk if tk else object):
         self.bridge = PhoneBridge(self.q)
         self.load_draft()
         self.after(4000, lambda: self.update_app(ask=False))
+        self.public = []
+        self.after(2500, lambda: self.sync_public(silent=True))
 
     # ---------------------------------------------------------------- style
     def _style(self):
@@ -1931,7 +1933,7 @@ class App(tk.Tk if tk else object):
         ttk.Checkbutton(f3, text="Delete test files when done", variable=self.do_clean).grid(row=4, column=0, columnspan=3, sticky="w")
         self.settings = load_settings()
         self.auto_share = tk.BooleanVar(value=self.settings.get("auto_share", True))
-        ttk.Checkbutton(f3, text="Share full-test results with the community database",
+        ttk.Checkbutton(f3, text="☁ Sync full-test results with the public database",
                         variable=self.auto_share, command=self._save_settings).grid(row=5, column=0, columnspan=3, sticky="w")
 
         bt = ttk.Frame(left, style="Panel.TFrame"); bt.pack(fill="x", pady=(10, 0))
@@ -2014,13 +2016,24 @@ class App(tk.Tk if tk else object):
                                                 "(needs a free GitHub account).\nNo names, serial numbers or photos are sent."):
             return
         webbrowser.open(share_url(build_share(r, res)))
-        self.catalog.update(rid, shared=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        self.catalog.update(rid, shared="sent " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M") + " (press ⟳ Sync to confirm)")
 
     # ------------------------------------------------------ catalog tab
     def _build_catalog(self):
         t = self.tab_cat
-        t.columnconfigure(0, weight=1); t.rowconfigure(1, weight=1)
+        t.columnconfigure(0, weight=1); t.rowconfigure(2, weight=1)
         top = ttk.Frame(t, style="Panel.TFrame", padding=8); top.grid(row=0, column=0, columnspan=2, sticky="we")
+        sb2 = ttk.Frame(t, style="Panel.TFrame", padding=(8, 0, 8, 8)); sb2.grid(row=1, column=0, columnspan=2, sticky="we")
+        self.view = tk.StringVar(value="mine")
+        ttk.Radiobutton(sb2, text="My cards", variable=self.view, value="mine", command=self.refresh_catalog).pack(side="left")
+        ttk.Radiobutton(sb2, text="🌐 Public database", variable=self.view, value="public",
+                        command=self.refresh_catalog).pack(side="left", padx=(8, 18))
+        ttk.Checkbutton(sb2, text="☁ Sync with the public database (The Flash Standard)", variable=self.auto_share,
+                        command=self._save_settings).pack(side="left")
+        ttk.Button(sb2, text="⟳ Sync now", command=lambda: self.sync_public(silent=False)).pack(side="left", padx=8)
+        self.pending_btn = ttk.Button(sb2, text="", style="Go.TButton", command=self.share_pending)
+        self.sync_lbl = ttk.Label(sb2, text="", style="Muted.TLabel")
+        self.sync_lbl.pack(side="right")
         ttk.Label(top, text="Search", style="Panel.TLabel").pack(side="left")
         self.search = tk.StringVar()
         en = ttk.Entry(top, textvariable=self.search, width=30); en.pack(side="left", padx=6)
@@ -2032,7 +2045,7 @@ class App(tk.Tk if tk else object):
         cols = ("date", "grade", "nick", "brand", "label", "real", "write", "read", "class", "verdict")
         heads = ("Tested", "Grade", "Nickname", "Brand", "Label", "Verified", "Write", "Read", "Class", "Verdict")
         widths = (118, 50, 120, 80, 58, 72, 60, 60, 90, 200)
-        frame = ttk.Frame(t, style="Bg.TFrame"); frame.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        frame = ttk.Frame(t, style="Bg.TFrame"); frame.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
         frame.rowconfigure(0, weight=1); frame.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
         for c, h, w in zip(cols, heads, widths):
@@ -2044,7 +2057,7 @@ class App(tk.Tk if tk else object):
         self.tree.tag_configure("ok", foreground="#a6f0c0")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_entry())
         self.tree.bind("<Double-1>", lambda e: self.open_entry_report())
-        det = ttk.Frame(t, style="Panel.TFrame", padding=10); det.grid(row=1, column=1, sticky="ns", padx=(10, 0), pady=(8, 0))
+        det = ttk.Frame(t, style="Panel.TFrame", padding=10); det.grid(row=2, column=1, sticky="ns", padx=(10, 0), pady=(8, 0))
         self.det_img = tk.Canvas(det, width=220, height=300, bg="#0d1220", highlightthickness=0)
         self.det_img.pack()
         self.det_txt = tk.Text(det, width=30, height=14, bg="#0d1220", fg=FG, relief="flat", wrap="word", padx=8, pady=6)
@@ -2536,6 +2549,8 @@ class App(tk.Tk if tk else object):
             self.scan(auto=True)
         elif t == "update":
             self._update_result(m)
+        elif t == "public":
+            self._public_result(m)
         elif t == "plan":
             self.plan = m["plan"]
             self.result_txt.insert("end", f"Will write and verify {human(m['plan'])} "
@@ -2733,6 +2748,20 @@ class App(tk.Tk if tk else object):
     # ------------------------------------------------------- catalog
     def refresh_catalog(self, select=None):
         self.tree.delete(*self.tree.get_children())
+        if getattr(self, "view", None) is not None and self.view.get() == "public":
+            q = self.search.get().strip().lower()
+            rows = [(i, r) for i, r in enumerate(self.public)
+                    if not q or q in " ".join(str(r.get(k, "")) for k in ("brand", "model", "verdict", "bought_at", "submitted_by")).lower()]
+            for i, r in rows:
+                tag = "F" if r.get("grade") == "F" else "ok" if r.get("grade") in ("A", "B") else ""
+                self.tree.insert("", "end", iid=f"p{i}", tags=(tag,), values=(
+                    r.get("tested_on", ""), r.get("grade", ""), "@" + str(r.get("submitted_by", "")), r.get("brand", ""),
+                    f"{float(r.get('labeled_gb') or 0):g} GB", f"{float(r.get('verified_gb') or 0):.1f} GB",
+                    f"{float(r.get('write_avg') or 0):.1f}", f"{float(r.get('read_avg') or 0):.1f}",
+                    str(r.get("speed_rating", "")).split(" /")[0], r.get("verdict", "")))
+            self.cat_count.configure(text=f"{len(rows)} public result{'s' if len(rows) != 1 else ''}"
+                                     + ("" if self.public else " (press ⟳ Sync now)"))
+            return
         rows = self.catalog.all(self.search.get().strip())
         for r in rows:
             tag = "F" if r["grade"] == "F" else "ok" if r["grade"] in ("A", "B") else ""
@@ -2746,9 +2775,109 @@ class App(tk.Tk if tk else object):
 
     def sel(self):
         s = self.tree.selection()
-        return self.catalog.get(int(s[0])) if s else None
+        if not s or s[0].startswith("p"):
+            return None
+        return self.catalog.get(int(s[0]))
+
+    def sel_public(self):
+        s = self.tree.selection()
+        if s and s[0].startswith("p"):
+            i = int(s[0][1:])
+            return self.public[i] if i < len(self.public) else None
+        return None
+
+    def show_public(self, r):
+        meta = {k: r.get(k) for k in ("brand", "model", "claimed_class", "claimed_app", "color")}
+        meta["labeled_gb"] = float(r.get("labeled_gb") or 0)
+        art = make_card_art(meta, r.get("verdict"), r.get("grade"), scale=0.5) if HAVE_PIL else None
+        self._gidx["det"] = 0
+        self._gallery(self.det_img, "det", [art] if art is not None else [])
+        t = self.det_txt
+        t.delete("1.0", "end")
+        t.insert("end", f"🌐 {r.get('brand', '')} {r.get('model', '')} {float(r.get('labeled_gb') or 0):g} GB\n")
+        t.insert("end", f"{r.get('verdict', '')}  ·  Grade {r.get('grade', '')}\n\n")
+        for k, v in (("Shared by", "@" + str(r.get("submitted_by", ""))), ("Tested", r.get("tested_on", "")),
+                     ("Label", f"{r.get('claimed_class', '')} {r.get('claimed_app', '')}"),
+                     ("Shows as", f"{r.get('shows_gb', '')} GB"), ("Verified", f"{r.get('verified_gb', '')} GB"),
+                     ("Real size", f"{r.get('real_gb')} GB (FAKE)" if r.get("fake") else "as labeled"),
+                     ("Write", f"{r.get('write_avg')} MB/s (sust. {r.get('write_sustained')})"), ("Read", f"{r.get('read_avg')} MB/s"),
+                     ("Class", r.get("speed_rating", "")), ("App", r.get("app_rating", "")),
+                     ("Bought", f"{r.get('bought_at') or '-'} {r.get('price') or ''}"), ("Tested with", r.get("source") or "app"),
+                     ("Same card as before", "yes" if r.get("card_uid") and sum(1 for x in self.public if x.get("card_uid") == r.get("card_uid")) > 1 else "-")):
+            t.insert("end", f"{k}: {v}\n")
+        t.insert("end", "\nDouble-click to open its page on The Flash Standard.\n")
+
+    # ------------------------------------------------ public database sync
+    def sync_public(self, silent=True):
+        if getattr(self, "_syncing", False):
+            return
+        self._syncing = True
+        self.sync_lbl.configure(text="☁ Syncing…")
+
+        def work():
+            import urllib.request
+            try:
+                req = urllib.request.Request(COMMUNITY_PAGE + "cards.json?t=" + str(int(time.time())), headers={"User-Agent": APP})
+                with urllib.request.urlopen(req, timeout=12) as r:
+                    rows = json.loads(r.read().decode("utf-8"))
+                self.q.put({"type": "public", "rows": rows if isinstance(rows, list) else [], "silent": silent})
+            except Exception as e:
+                self.q.put({"type": "public", "error": str(e), "silent": silent})
+        threading.Thread(target=work, daemon=True).start()
+
+    def _public_result(self, m):
+        self._syncing = False
+        if m.get("error"):
+            self.sync_lbl.configure(text="☁ Couldn't reach the public database")
+            if not m["silent"]:
+                messagebox.showerror(APP, f"Couldn't sync with the public database:\n{m['error']}")
+            return
+        self.public = m["rows"]
+        ids = {r.get("test_id") for r in self.public if r.get("test_id")}
+        marked = 0
+        for r in self.catalog.all():
+            if r["test_id"] and r["test_id"] in ids and r["shared"] != "✓ in public database":
+                self.catalog.update(r["id"], shared="✓ in public database"); marked += 1
+        pending = self.pending_shares()
+        self.sync_lbl.configure(text=f"☁ Public database: {len(self.public)} cards · synced {datetime.datetime.now():%H:%M}"
+                                     + (f" · {marked} of yours confirmed" if marked else ""))
+        if pending and self.auto_share.get():
+            self.pending_btn.configure(text=f"⬆ Share {len(pending)} new")
+            self.pending_btn.pack(side="left")
+        else:
+            self.pending_btn.pack_forget()
+        self.refresh_catalog()
+        if not m["silent"]:
+            messagebox.showinfo(APP, f"Synced! The public database has {len(self.public)} card results."
+                                     + (f"\n{len(pending)} of your full tests aren't in it yet." if pending else ""))
+
+    def pending_shares(self):
+        out = []
+        for r in self.catalog.all():
+            if not r["full_test"] or (r["shared"] or "").startswith("✓"):
+                continue
+            out.append(r)
+        return out
+
+    def share_pending(self):
+        pend = [r for r in self.pending_shares() if not r["shared"]] or self.pending_shares()
+        if not pend:
+            return
+        if not messagebox.askyesno(APP, f"Share {len(pend)} full test(s) with the public database?\n\n"
+                                        "Your browser opens one ready-made post per test. Press 'Create' on each.\n"
+                                        "No names, serial numbers or photos are sent."):
+            return
+        for n, r in enumerate(pend[:10]):
+            self.after(n * 1500, lambda rid=r["id"]: self.share(rid))
+        if len(pend) > 10:
+            messagebox.showinfo(APP, "Opening the first 10 now. Press the button again for the rest.")
 
     def show_entry(self, keep=False):
+        pr = self.sel_public()
+        if pr is not None:
+            if not keep:
+                self.show_public(pr)
+            return
         r = self.sel()
         if not r:
             return
@@ -2779,6 +2908,12 @@ class App(tk.Tk if tk else object):
                 t.insert("end", f"  {h['tested_at']}  {h['grade']}  W {(h['write_avg'] or 0):.0f} R {(h['read_avg'] or 0):.0f}\n")
 
     def open_entry_report(self):
+        pr = self.sel_public()
+        if pr is not None:
+            key = "|".join([str(pr.get("brand", "")).strip().lower(), str(pr.get("model", "")).strip().lower(),
+                            f"{float(pr.get('labeled_gb') or 0):g}"])
+            webbrowser.open(COMMUNITY_PAGE + "#card=" + urllib.parse.quote(key))
+            return
         r = self.sel()
         if r and r["report_path"] and os.path.exists(r["report_path"]):
             open_path(r["report_path"])

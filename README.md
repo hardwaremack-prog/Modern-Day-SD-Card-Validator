@@ -64,6 +64,7 @@ Both installers add a Desktop icon and a menu entry. The Windows installer also 
 | 🔁 **Durability passes** | Run 1–50 write + verify passes to wear-test a card. |
 | 🎓 **Grade A–F** | A plain-English verdict, e.g. *PASS - every bit verified* or *FAKE CARD - real capacity about 58 GB*. |
 | 🗂 **Card catalog** | Every test is saved automatically to your own database with **all its photos** (flip through them with ◀ ▶) plus a drawn picture of the card, a full HTML report, and that card's history. Unfinished card details are autosaved too, and even a test that's stopped or hits an error gets saved. |
+| ☁ **Sync with the public database** | One checkbox. Full tests get shared, and the app downloads the public database so you can browse everyone's results in the **🌐 Public database** view. Your shared tests are marked ✓ once they're in. A **Share new** button catches up on anything not yet shared. |
 | 🌐 **Share in one click** | After a **full** test, your browser opens a ready-made post. Press **Create**, and it's on The Flash Standard. |
 
 <p align="center"><img src="screenshots/catalog.png" width="49%" alt="Card catalog"> <img src="screenshots/card_picture.png" width="22%" alt="Drawn card picture"></p>
