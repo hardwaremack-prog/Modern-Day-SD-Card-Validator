@@ -337,7 +337,7 @@ function finish(){
     ["Measured class", speedRating(wSus)], ["Time", new Date(S.duration * 1000).toISOString().slice(11, 19)]];
   $("result").innerHTML = `<div class="grid2"><div><div class="big ${cls}">${esc(verdict)}</div><div class="${cls}" style="margin-bottom:10px">Grade ${grade}${score != null ? ` (score ${score}/100)` : ""}</div>
     <ul>${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul><table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
-    <div class="row" style="margin-top:16px"><span style="color:var(--mut);max-width:520px">Results from the browser stay private. The public database only accepts <b>destructive whole-card tests</b> from the <a href="./#join">free app</a>, which wipe the card and check every bit.</span>
+    <div class="row" style="margin-top:16px"><span style="color:var(--mut);max-width:520px">Results from the browser stay private. The public database only accepts <b>destructive whole-card tests</b> from the <a href="./#join">free app</a>, which erase the card's data (without harming the card) and check 100% of it.</span>
     <button class="btn" id="saveBtn">💾 Save result</button><button class="btn" onclick="location.reload()">🔁 Test another card</button></div></div><div>${cardSVG(m, ribbon)}</div></div>`;
   $("result").classList.remove("hidden"); $("result").scrollIntoView({behavior: "smooth"});
   live("Done", null, null, 1); $("go").disabled = false;

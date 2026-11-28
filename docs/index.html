@@ -129,7 +129,7 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <p class="sub">It's free, it works on Windows and Raspberry Pi, and it never touches your own files.</p>
 <div class="steps">
   <div class="step"><div class="n">1</div><h3>Install the free app</h3><p>Use the one-line installer below for Windows or Raspberry Pi. (Just curious? <a href="test.html">Try the browser tester</a>, but its results stay private.)</p></div>
-  <div class="step"><div class="n">2</div><h3>Run the destructive test</h3><p>Press <b>Scan card</b>, tick <b>⚠ Destructive full-card test</b>, then press Start. It wipes the card and checks <b>every bit</b>. Go get a coffee.</p></div>
+  <div class="step"><div class="n">2</div><h3>Run the destructive test</h3><p>Press <b>Scan card</b>, tick <b>⚠ Full-card test</b>, then press Start. It erases the card's data (the card isn't harmed) and checks <b>100% of it</b>. Go get a coffee.</p></div>
   <div class="step"><div class="n">3</div><h3>Press "Create"</h3><p>Your browser opens a ready-made post. Click <b>Create</b>, and a bot checks it and adds it here.</p></div>
 </div>
 <h3 style="margin:26px 0 0">🪟 Windows 10/11 (paste in PowerShell)</h3>
@@ -141,7 +141,7 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <h2>How the data stays honest</h2>
 <p class="sub">Nobody pays to be on this page, and nobody can buy a better score.</p>
 <div class="honest">
-  <div><b>Destructive whole-card tests only.</b> Only tests that wiped the card and checked every bit of it can be shared. Quick tests, free-space tests and browser tests stay private.</div>
+  <div><b>Destructive whole-card tests only.</b> "Destructive" just means the card's data gets erased. The card isn't harmed, and every bit of it gets checked. Only these tests can be shared. Quick tests, free-space tests and browser tests stay private.</div>
   <div><b>Tamper check.</b> Each result carries a fingerprint. If anyone edits the numbers, the bot rejects it.</div>
   <div><b>Sanity checks.</b> Impossible speeds, sizes that don't add up, or a test that finished too fast all get turned away.</div>
   <div><b>Everything is public.</b> Every entry links to its submission and the person who sent it. The raw data is in <a href="cards.json">cards.json</a> for anyone to check.</div>
@@ -224,7 +224,7 @@ function render(){
   gs.sort(by[sort]);
   const maxW = Math.max(100, ...GROUPS.map(g => g.r), ...GROUPS.map(g => g.w));
   const el = document.getElementById("grid");
-  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Run the <strong>destructive whole-card test</strong> in the free app on any SD card you can wipe, then press <strong>Create</strong> to share it.<br><br><a class="btn pri" href="#join">⬇ Get the free app</a> <a class="btn" href="test.html">🧪 Try the browser tester</a></div>`; return; }
+  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Run the <strong>destructive whole-card test</strong> in the free app (it erases the card's data but doesn't harm the card), then press <strong>Create</strong> to share it.<br><br><a class="btn pri" href="#join">⬇ Get the free app</a> <a class="btn" href="test.html">🧪 Try the browser tester</a></div>`; return; }
   if (!gs.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing matches.</b>Try another search, or test that card and add it!</div>`; return; }
   el.innerHTML = gs.map((g, i) => { const [cls, txt] = status(g); return `
     <div class="cm" data-k="${esc(g.key)}">
