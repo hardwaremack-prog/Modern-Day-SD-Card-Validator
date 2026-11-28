@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.5"
+VERSION = "1.6"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -2115,6 +2115,11 @@ def install_update(text):
 # --------------------------------------------------------------------------
 # Community sharing (full bit-by-bit tests only)
 # --------------------------------------------------------------------------
+def shareable(res):
+    """Public-database rule: only finished destructive whole-card tests can be shared."""
+    return bool(res.get("full_test") and res.get("source") == "raw" and not res.get("stopped"))
+
+
 def share_check(payload):
     """Fingerprint of the payload; the GitHub bot rejects hand-edited entries."""
     body = {k: v for k, v in payload.items() if k != "check"}
@@ -2152,7 +2157,7 @@ def build_share(row, res):
         "app_rating": iops.get("rating", "Not tested"), "speed_rating": r.get("speed_rating") or "",
         "passes": int(res.get("passes_done", 0)), "duration_min": f(res.get("duration", 0) / 60, 1),
         "verdict": r.get("verdict") or "", "grade": r.get("grade") or "", "score": r.get("score"),
-        "full_test": bool(res.get("full_test")), "mode": res.get("mode", ""),
+        "full_test": bool(res.get("full_test")), "mode": res.get("mode", ""), "destructive": res.get("source") == "raw",
         "card_uid": hashlib.sha256(("flashstd:" + r["card_uid"]).encode()).hexdigest()[:16] if r.get("card_uid") else "",
         "uid_source": r.get("uid_source") or "",
         "source": res.get("source") or "",
@@ -2364,12 +2369,12 @@ class App(tk.Tk if tk else object):
         ttk.Checkbutton(f3, text="4K random test (A1/A2 rating)", variable=self.do_iops).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Checkbutton(f3, text="Delete test files when done", variable=self.do_clean).grid(row=4, column=0, columnspan=3, sticky="w")
         self.do_destroy = tk.BooleanVar(value=False)
-        tk.Checkbutton(f3, text="⚠ Destructive full-card test: WIPES the card, tests every bit of it", variable=self.do_destroy,
+        tk.Checkbutton(f3, text="⚠ Full-card test (erases the card's data, NOT harmful), 100% tested", variable=self.do_destroy,
                        bg=PANEL, fg="#ff8a8a", selectcolor="#0d1220", activebackground=PANEL, activeforeground="#ffaaaa",
                        command=self._destroy_toggled).grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.settings = load_settings()
         self.auto_share = tk.BooleanVar(value=self.settings.get("auto_share", True))
-        ttk.Checkbutton(f3, text="☁ Sync full-test results with the public database",
+        ttk.Checkbutton(f3, text="☁ Sync destructive-test results with the public database",
                         variable=self.auto_share, command=self._save_settings).grid(row=5, column=0, columnspan=3, sticky="w")
 
         bt = ttk.Frame(left, style="Panel.TFrame"); bt.pack(fill="x", pady=(10, 0))
@@ -2444,9 +2449,10 @@ class App(tk.Tk if tk else object):
             res = json.loads(r["result_json"] or "{}")
         except Exception:
             res = {}
-        if not res.get("full_test"):
-            messagebox.showinfo(APP, "Only FULL bit-by-bit tests can be shared with the community database.\n\n"
-                                     "Run the card again with 'Full test - every bit of free space' selected.")
+        if not shareable(res):
+            messagebox.showinfo(APP, "Only DESTRUCTIVE whole-card tests can be shared with the public database.\n\n"
+                                     "Tick '⚠ Full-card test' in Test options and run the card again. It erases the card's data "
+                                     "(it doesn't harm the card) and checks 100% of it, so the community gets the most trustworthy results.")
             return
         if ask and not messagebox.askyesno(APP, "Share this result with the community card database on GitHub?\n\n"
                                                 "Your browser opens a ready-made post. Press 'Create' there to send it "
@@ -2770,14 +2776,21 @@ class App(tk.Tk if tk else object):
         self.pi_wiz = tk.Frame(box, bg="#1a2440", padx=16, pady=14, highlightbackground="#3b5d99", highlightthickness=1)
         tk.Label(self.pi_wiz, text="Free up the SD slot so you can test cards in it", bg="#1a2440", fg=FG,
                  font=("TkDefaultFont", 13, "bold"), anchor="w").pack(fill="x")
-        tk.Label(self.pi_wiz, justify="left", anchor="w", bg="#1a2440", fg="#c9d6ea", font=("TkDefaultFont", 11), text=(
+        tk.Label(self.pi_wiz, justify="left", anchor="w", bg="#1a2440", fg="#c9d6ea", font=("TkDefaultFont", 11), wraplength=1040, text=(
             "Right now this Pi runs from its SD card, so the slot is busy. Move the system to a USB drive (stick or SSD) once:\n\n"
             "  1.  Plug in a USB drive at least as big as what's used on your SD card. It will be erased.\n"
             "  2.  Press 'Copy this Pi to USB'. In SD Card Copier, copy FROM the SD card TO the USB drive.\n"
             "  3.  Press 'Boot from USB first' so the Pi always starts from the USB drive.\n"
             "  4.  Shut down, take the SD card out, and power on. The Pi now runs from USB.\n"
             "  5.  Open this tab again. The SD slot is now a test slot, and each card's chip serial can be read.\n\n"
-            "Pi 4, Pi 400, Pi 5 and Pi 500 can all boot from USB.")).pack(fill="x", pady=(6, 10))
+            "Pi 4, Pi 400, Pi 5 and Pi 500 can all boot from USB.\n\n"
+            "Easiest of all: plug in a cheap USB SD card reader and test cards in it on the 'Test a card' tab, "
+            "with no need to move anything. (Only the built-in slot shows the chip serial, though.)")).pack(fill="x", pady=(6, 10))
+        tk.Label(self.pi_wiz, justify="left", anchor="w", bg="#3a1218", fg="#ffb0b0", font=("TkDefaultFont", 11, "bold"), padx=10, pady=8,
+                 wraplength=1020,
+                 text="⚠ Never pull out the SD card the Pi is running from while it's on, even for a moment. The system keeps "
+                      "reading and writing it, so the Pi freezes or crashes, and the card can get corrupted. "
+                      "Shut down first.").pack(fill="x", pady=(0, 10))
         row = tk.Frame(self.pi_wiz, bg="#1a2440"); row.pack(fill="x")
         ttk.Button(row, text="💾 Copy this Pi to USB (SD Card Copier)", style="Go.TButton", command=self.pi_clone).pack(side="left")
         ttk.Button(row, text="⚙ Boot from USB first", command=self.pi_boot_usb).pack(side="left", padx=8)
@@ -3192,16 +3205,19 @@ class App(tk.Tk if tk else object):
 
     # ----------------------------------------------------------- destructive test
     def _destroy_toggled(self):
-        self.safe_note.configure(text=("⚠ Destructive mode: the whole card will be WIPED.\nYou'll be asked to type ERASE first."
+        self.safe_note.configure(text=("⚠ All data on the card will be erased (the card isn't harmed).\n100% of it gets tested. You'll type ERASE first."
                                        if self.do_destroy.get() else
                                        "Your files on the card are not touched.\nOnly free space is used for test files."),
                                  foreground=RED if self.do_destroy.get() else MUTED)
         if self.do_destroy.get():
-            messagebox.showwarning(APP, "Destructive full-card test\n\n"
-                                        "• EVERYTHING on the card is erased, including its partitions.\n"
-                                        "• Every bit of the whole card is written and read back, so this is the most thorough test.\n"
+            messagebox.showwarning(APP, "Destructive full-card test: maximum validation\n\n"
+                                        "• 'Destructive' only means the DATA on the card is erased: your files and its partitions.\n"
+                                        "• It does NOT harm the card. Writing it once is normal use, just like filling it with photos.\n"
+                                        "• In return, 100% of the card, every single bit, is written and checked. That's the most\n"
+                                        "  thorough test there is, and the only kind accepted by the public database.\n"
+                                        "• Copy off anything you want to keep first.\n"
                                         "• Needs admin rights (password / Windows approval).\n"
-                                        "• Afterwards the card is formatted again (exFAT/FAT32, named SDTEST).\n\n"
+                                        "• Afterwards the card is formatted again (named SDTEST), ready to use.\n\n"
                                         "You'll see the card's details and type ERASE before anything happens.")
 
     def start_destructive(self, path=None, dev=None):
@@ -3214,9 +3230,10 @@ class App(tk.Tk if tk else object):
             return
         w = tk.Toplevel(self); w.title("Erase and test the whole card"); w.configure(bg=PANEL); w.grab_set()
         tk.Label(w, bg=PANEL, fg=FG, justify="left", font=("TkDefaultFont", 11), text=(
-            f"⚠ This ERASES EVERYTHING on:\n\n     {tgt['name']}   ·   {human(tgt['size'])}   ({tgt['dev']})\n\n"
-            "Every bit of the whole card is then written and checked. Afterwards it's formatted (SDTEST).\n"
-            "Make sure this is the SD card you want to wipe.\n\nType ERASE to confirm:")).pack(padx=20, pady=(16, 6), anchor="w")
+            f"⚠ This ERASES ALL DATA on:\n\n     {tgt['name']}   ·   {human(tgt['size'])}   ({tgt['dev']})\n\n"
+            "The card itself is not harmed. Every bit of it is written and checked (100% validation),\n"
+            "then it's formatted again (SDTEST), ready to use.\n"
+            "Make sure this is the right card, and that you've copied off anything you want to keep.\n\nType ERASE to confirm:")).pack(padx=20, pady=(16, 6), anchor="w")
         e = ttk.Entry(w, width=20); e.pack(padx=20, anchor="w"); e.focus()
         fmt = tk.BooleanVar(value=True)
         tk.Checkbutton(w, text="Format the card again when done", variable=fmt, bg=PANEL, fg=FG, selectcolor="#0d1220",
@@ -3511,7 +3528,7 @@ class App(tk.Tk if tk else object):
         self.last_report = report
         self.last_rid = rid
         self.report_btn.configure(state="normal")
-        self.share_btn.configure(state="normal" if res.get("full_test") else "disabled")
+        self.share_btn.configure(state="normal" if shareable(res) else "disabled")
         self.refresh_catalog(select=rid)
 
         # summary
@@ -3539,14 +3556,14 @@ class App(tk.Tk if tk else object):
         if not res.get("direct_io"):
             tx.insert("end", "\nNote: this file system didn't allow bypassing the cache; speeds may read high.\n", "warn")
         tx.insert("end", f"\nSaved to catalog (#{rid}) with report and picture.\n", "muted")
-        if res.get("full_test"):
+        if shareable(res):
             if self.auto_share.get():
-                tx.insert("end", "Opening the community share page in your browser - press 'Create' there to add it.\n", "good")
+                tx.insert("end", "Opening the public database share page in your browser - press 'Create' there to add it.\n", "good")
                 self.after(1500, lambda: self.share(rid))
             else:
-                tx.insert("end", "Full test - you can share it with the community (button below).\n", "muted")
+                tx.insert("end", "Destructive whole-card test - you can share it with the public database (button below).\n", "muted")
         else:
-            tx.insert("end", "Only full bit-by-bit tests can be shared with the community database.\n", "muted")
+            tx.insert("end", "Only destructive whole-card tests can be shared with the public database.\n", "muted")
         self.phase_lbl.configure(text="Done – " + verdict.split(" - ")[0])
         self.pbar["value"] = 1000
         self.live["eta"].configure(text="0:00:00")
@@ -3671,6 +3688,11 @@ class App(tk.Tk if tk else object):
         out = []
         for r in self.catalog.all():
             if not r["full_test"] or (r["shared"] or "").startswith("✓"):
+                continue
+            try:
+                if not shareable(json.loads(r["result_json"] or "{}")):
+                    continue
+            except Exception:
                 continue
             out.append(r)
         return out

@@ -7,7 +7,7 @@
 <p align="center">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-2563eb">
   <img alt="Raspberry Pi" src="https://img.shields.io/badge/Raspberry%20Pi-400%20%7C%20500%20%7C%205%20%7C%204-c51a4a">
-  <img alt="Full tests only" src="https://img.shields.io/badge/community%20data-full%20bit--by--bit%20tests%20only-34d07a">
+  <img alt="Destructive tests only" src="https://img.shields.io/badge/community%20data-destructive%20whole--card%20tests%20only-34d07a">
   <img alt="No ads" src="https://img.shields.io/badge/ads%20%26%20sponsors-none-8d9bb3">
 </p>
 
@@ -26,7 +26,7 @@ Flash prices keep going up, and fake SD cards are everywhere: a "1 TB" card that
 ## ⚡ Easy install
 
 ### 🧪 No install: test right in your browser
-**[Open the web tester →](https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/test.html)** It works in Chrome or Edge on Windows, Mac, Linux and Raspberry Pi. It runs the same full bit-by-bit test and can share your result. The app below measures speeds more exactly and adds the A1/A2 test.
+**[Open the web tester →](https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/test.html)** It works in Chrome or Edge on Windows, Mac, Linux and Raspberry Pi. It runs a full bit-by-bit test of the free space. Browser results stay private; to share a card, use the app's destructive test. The app below measures speeds more exactly and adds the A1/A2 test.
 
 ### 🪟 Windows 10/11
 Open **PowerShell** (Start menu → type *PowerShell*), paste this line and press Enter:
@@ -61,13 +61,13 @@ Both installers add a Desktop icon and a menu entry. The Windows installer also 
 | 🆔 **Card ID** | Each card gets an ID automatically: the **chip serial (CID)** when the reader allows it (built-in slots on Linux), otherwise the volume serial. Retests of the same card get linked in your catalog, and the community database can tell when the same card was tested again (only a scrambled form of the serial is shared). |
 | ⟳ **Updates** | The app shows its version, checks GitHub for a newer one, and updates itself with one click. Your catalog and settings are kept. |
 | 🏷 **Label check** | Compares what you measured with Class 10 / U1 / U3 / V30 / V60 / V90 and A1 / A2 (4K random IOPS). |
-| 🧨 **Destructive full-card test** | Optional checkbox. **Wipes the card** and tests **every bit of the whole card**, including where the partitions were, then formats it again. Asks for admin rights and for you to type ERASE, and refuses system disks. |
+| 🧨 **Destructive full-card test** | Optional checkbox for **maximum validation**. "Destructive" only means the card's **data is erased**; the card itself isn't harmed (writing it once is normal use). **100% of the card**, every bit including where the partitions were, gets written and checked, then it's formatted again. Asks for admin rights and for you to type ERASE, and refuses system disks. |
 | 🍓 **Pi SD slot tab** | On a Raspberry Pi 4/400/5/500: run the Pi from USB and the built-in slot becomes a test slot. The tab walks you through moving to USB, sees each card the moment it's inserted, reads its **chip serial, maker and date**, and has a **batch mode** that tests card after card. |
 | 🔁 **Durability passes** | Run 1–50 write + verify passes to wear-test a card. |
 | 🎓 **Grade A–F** | A plain-English verdict, e.g. *PASS - every bit verified* or *FAKE CARD - real capacity about 58 GB*. |
 | 🗂 **Card catalog** | Every test is saved automatically to your own database with **all its photos** (flip through them with ◀ ▶) plus a drawn picture of the card, a full HTML report, and that card's history. Unfinished card details are autosaved too, and even a test that's stopped or hits an error gets saved. |
-| ☁ **Sync with the public database** | One checkbox. Full tests get shared, and the app downloads the public database so you can browse everyone's results in the **🌐 Public database** view. Your shared tests are marked ✓ once they're in. A **Share new** button catches up on anything not yet shared. |
-| 🌐 **Share in one click** | After a **full** test, your browser opens a ready-made post. Press **Create**, and it's on The Flash Standard. |
+| ☁ **Sync with the public database** | One checkbox. Destructive whole-card tests get shared, and the app downloads the public database so you can browse everyone's results in the **🌐 Public database** view. Your shared tests are marked ✓ once they're in. A **Share new** button catches up on anything not yet shared. |
+| 🌐 **Share in one click** | After a **destructive whole-card** test (the only kind the public database accepts), your browser opens a ready-made post. Press **Create**, and it's on The Flash Standard. |
 
 <p align="center"><img src="screenshots/catalog.png" width="49%" alt="Card catalog"> <img src="screenshots/card_picture.png" width="22%" alt="Drawn card picture"></p>
 
@@ -83,7 +83,7 @@ Both installers add a Desktop icon and a menu entry. The Windows installer also 
 
 ## 🛡 How the data stays honest
 
-1. **Full tests only.** The app only lets you share a test that wrote and read back at least 95% of the card. Quick tests can miss fakes, so they stay private.
+1. **Destructive whole-card tests only.** Only a test that erased the card's data (without harming the card) and checked **100% of it** can be shared. Quick tests, free-space tests and browser tests stay private.
 2. **Tamper check.** Each shared result carries a fingerprint. Edit any number, and the bot rejects it.
 3. **Sanity checks.** The bot turns away impossible speeds, sizes that don't add up, a test that finished too fast, duplicates and spam.
 4. **Out in the open.** Every entry links to its public submission and the person who sent it. The raw data is [`docs/cards.json`](docs/cards.json), so anyone can check it or build on it.
