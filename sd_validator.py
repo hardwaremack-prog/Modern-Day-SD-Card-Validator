@@ -12,7 +12,7 @@ Pillow (pip install pillow) is used for the card pictures.
 Non-destructive: only writes test files into free space, your files stay.
 """
 import os, sys, time, json, struct, random, threading, queue, sqlite3, shutil, platform
-import math, re, base64, csv, html, errno, mmap, webbrowser, datetime, subprocess, traceback, hashlib, uuid, urllib.parse
+import math, re, base64, csv, html, errno, mmap, webbrowser, datetime, subprocess, traceback, hashlib, uuid, urllib.parse, tempfile
 
 try:
     import tkinter as tk
@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.6"
+VERSION = "1.7"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -1774,6 +1774,10 @@ def raw_test_main(dev, progress, passes=1, fmt=True, size=0, disk_num=None):
                 f.write(f"select disk {disk_num}\nclean\nrescan\n")
             subprocess.run(["diskpart", "/s", scr], capture_output=True, timeout=180, creationflags=0x08000000)
             size = size or int(d.get("Size") or 0)
+        elif os.environ.get("SDV_SIM_DIR"):
+            size = os.path.getsize(dev)
+        elif os.environ.get("SDV_RAM"):                            # RAM test mode: the boot card is already out
+            size = int(_read(f"/sys/block/{os.path.basename(dev)}/size", "0") or 0) * 512
         else:
             tgt = destructive_target(dev=dev)                      # re-check as admin
             size = tgt["size"]
@@ -1928,10 +1932,10 @@ def raw_test_main(dev, progress, passes=1, fmt=True, size=0, disk_num=None):
         f.close()
 
         def stats(w, b, t):
-            sp = sorted(x for x in w if x > 0)
+            avg = b / t / 1e6 if t else 0
+            sp = sorted(x for x in w if x > 0) or ([avg] if avg else [])
             if not sp:
                 return {"avg": 0, "min": 0, "max": 0, "sustained": 0}
-            avg = b / t / 1e6 if t else 0
             return {"avg": avg, "min": min(sp[0], avg), "max": sp[-1],
                     "sustained": sp[max(0, int(len(sp) * 0.05) - 1)] if len(sp) > 20 else sp[0]}
         res.update(write=stats(ww, wb, wt), read=stats(rw, rb, rt), write_samples=wsam or [], read_samples=rsam or [],
@@ -1948,11 +1952,26 @@ def raw_test_main(dev, progress, passes=1, fmt=True, size=0, disk_num=None):
                 subprocess.run(["diskpart", "/s", scr], capture_output=True, timeout=600, creationflags=0x08000000)
             else:
                 pn = dev + ("p1" if os.path.basename(dev)[-1].isdigit() else "1")
-                mk = (["mkfs.exfat", "-L", "SDTEST", pn] if shutil.which("mkfs.exfat") else ["mkfs.vfat", "-F", "32", "-n", "SDTEST", pn])
-                subprocess.run(["parted", "-s", dev, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"], capture_output=True)
-                subprocess.run(["partprobe", dev], capture_output=True); subprocess.run(["udevadm", "settle"], capture_output=True)
-                time.sleep(1)
-                subprocess.run(mk, capture_output=True)
+                if shutil.which("mkfs.exfat"):
+                    mk = ["mkfs.exfat", "-L", "SDTEST", pn]
+                else:
+                    mk = [shutil.which("mkfs.vfat") or shutil.which("mkfs.fat") or "mkfs.vfat", "-F", "32", "-n", "SDTEST", pn]
+
+                def q(args, **kw):
+                    try:
+                        return subprocess.run(args, capture_output=True, **kw)
+                    except OSError:
+                        return None
+                if os.environ.get("SDV_SIM_DIR"):
+                    pass
+                elif shutil.which("parted"):
+                    q(["parted", "-s", dev, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"])
+                    q(["partprobe", dev]); q(["udevadm", "settle"])
+                else:
+                    q(["sfdisk", dev], input=b"label: dos\n2048,,c\n")
+                if not os.environ.get("SDV_SIM_DIR"):
+                    time.sleep(1.5)
+                    q(mk)
         emit(type="done", result=res)
     except Exception as e:
         emit(type="error", msg=str(e), tb=traceback.format_exc())
@@ -1978,6 +1997,549 @@ class RawJob:
         end = time.time() + (timeout or 0)
         while not self.done and time.time() < end:
             time.sleep(0.2)
+
+
+# --------------------------------------------------------------------------
+# Raspberry Pi RAM test mode: a tester that runs entirely from memory,
+# so the boot SD card can be taken out and the built-in slot used for testing.
+# --------------------------------------------------------------------------
+RAM_IMG, RAM_CMDLINE, RAM_SETTINGS, RAM_RESULTS = "sdv-ramtest.img", "sdv-cmdline.txt", "sdv-ramtest.json", "sdv-results"
+
+
+def boot_dir():
+    for d in ("/boot/firmware", "/boot"):
+        if os.path.exists(os.path.join(d, "config.txt")):
+            return d
+    return None
+
+
+def pi_supports_tryboot():
+    m = pi_model()
+    return any(k in m for k in ("Pi 4", "Pi 400", "Pi 5", "Pi 500", "Compute Module 4", "Compute Module 5"))
+
+
+def make_tryboot_txt(config_text):
+    """config.txt for the one-time RAM boot: same settings, simple framebuffer, our initramfs."""
+    out = []
+    for line in config_text.splitlines():
+        s = line.strip().lower()
+        if s.startswith(("dtoverlay=vc4-kms", "dtoverlay=vc4-fkms", "initramfs ", "auto_initramfs", "cmdline=")):
+            out.append("#sdv " + line)
+        else:
+            out.append(line)
+    out += ["", "[all]", "# --- Modern Day SD Card Validator: RAM test mode (one-time boot) ---", "auto_initramfs=0",
+            f"initramfs {RAM_IMG} followkernel", f"cmdline={RAM_CMDLINE}", "framebuffer_depth=32", "framebuffer_ignore_alpha=1",
+            "disable_splash=1", ""]
+    return "\n".join(out)
+
+
+RAM_CMDLINE_TEXT = "console=tty1 rdinit=/init loglevel=1 quiet consoleblank=0 vt.global_cursor_default=0 fbcon=nodefer\n"
+
+RAM_INIT = r'''#!/usr/bin/python3 -S
+import os, sys, ctypes, time
+os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", HOME="/root", TERM="linux", PYTHONDONTWRITEBYTECODE="1", SDV_RAM="1")
+libc = ctypes.CDLL(None, use_errno=True)
+for src, tgt, fs in (("proc", "/proc", "proc"), ("sysfs", "/sys", "sysfs"), ("devtmpfs", "/dev", "devtmpfs"), ("tmpfs", "/tmp", "tmpfs")):
+    os.makedirs(tgt, exist_ok=True)
+    libc.mount(src.encode(), tgt.encode(), fs.encode(), 0, None)
+sys.path[:0] = ["/sdv"] + @@PATHS@@
+try:
+    import sd_validator as V
+    V.ram_mode_main()
+except BaseException:
+    import traceback
+    traceback.print_exc()
+    print("\n  Something went wrong. Restarting into your normal system in 60 seconds...")
+    sys.stdout.flush()
+    time.sleep(60)
+os.sync()
+libc.reboot(0x01234567)
+time.sleep(10)
+'''
+
+
+def _cpio_newc(entries, fobj):
+    """entries: (path, mode, data_bytes, (rdev_major, rdev_minor))"""
+    ino = 1
+
+    def pad(n):
+        fobj.write(b"\0" * ((4 - n % 4) % 4))
+    for path, mode, data, (maj, mnr) in entries + [("TRAILER!!!", 0, b"", (0, 0))]:
+        name = path.lstrip("/").encode() + b"\0"
+        data = data or b""
+        hdr = ("070701" + "".join("%08X" % v for v in (ino, mode, 0, 0, 1, 0, len(data), 0, 0, maj, mnr, len(name), 0))).encode()
+        fobj.write(hdr + name); pad(len(hdr) + len(name))
+        fobj.write(data); pad(len(data))
+        ino += 1
+
+
+def _ldd(path):
+    try:
+        out = subprocess.run(["ldd", path], capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return []
+    libs = []
+    for line in out.splitlines():
+        m = re.search(r"=>\s*(/\S+)", line) or re.match(r"\s*(/\S+)\s+\(", line)
+        if m:
+            libs.append(m.group(1))
+    return libs
+
+
+def build_ram_image(out_path, log=lambda s: None):
+    """Builds the RAM test system from this Pi's own files. Returns the image size in bytes."""
+    import gzip, glob
+    files = {}
+
+    def add(src, dest=None):
+        if src and os.path.exists(src):
+            files[dest or src] = os.path.realpath(src)
+    exe = os.path.realpath(sys.executable)
+    add(exe, "/usr/bin/python3")
+    stdlib = os.path.dirname(os.__file__)
+    skip = {"test", "tests", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "pydoc_data", "venv",
+            "site-packages", "dist-packages", "__pycache__", "unittest", "distutils"}
+    log("Collecting Python…")
+    for root, dirs, fns in os.walk(stdlib):
+        dirs[:] = [d for d in dirs if d not in skip and not d.startswith("config-")]
+        for fn in fns:
+            if fn.endswith(".py") or (root.endswith("lib-dynload") and fn.endswith(".so") and "tkinter" not in fn and not fn.startswith("_test")):
+                add(os.path.join(root, fn))
+    if HAVE_PIL:                                        # pictures on the screen
+        import PIL
+        pil_dir = os.path.dirname(PIL.__file__)
+        for root, dirs, fns in os.walk(pil_dir):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for fn in fns:
+                if fn.endswith((".py", ".so")) and "ImageTk" not in fn and "_imagingtk" not in fn:
+                    add(os.path.join(root, fn))
+        libsdir = os.path.join(os.path.dirname(pil_dir), "pillow.libs")
+        if os.path.isdir(libsdir):
+            for fn in os.listdir(libsdir):
+                add(os.path.join(libsdir, fn))
+    for f in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        add(f)
+    tools = [shutil.which(t) for t in ("sfdisk", "mkfs.vfat", "mkfs.fat", "mkfs.exfat")]
+    for t in tools:
+        if t:
+            add(t, "/usr/sbin/" + os.path.basename(t))
+    log("Finding libraries…")
+    elves = [exe] + [s for d, s in files.items() if s.endswith(".so") or ".so." in s] + [t for t in tools if t]
+    seen, seen_libs = set(), set()
+    while elves:
+        e = elves.pop()
+        if e in seen:
+            continue
+        seen.add(e)
+        for lib in _ldd(e):
+            if lib in seen_libs:
+                continue
+            seen_libs.add(lib)
+            dest = "/usr" + lib if lib.startswith("/lib/") else lib      # /lib is a link to /usr/lib in the image
+            add(lib, dest)
+            d = os.path.dirname(dest)
+            if "pillow.libs" not in d and not (d == "/usr/lib" or d == "/lib64" or re.fullmatch(r"/usr/lib/[\w-]+-linux-gnu\w*", d)):
+                add(lib, "/usr/lib/" + os.path.basename(lib))              # somewhere the loader always looks
+            elves.append(os.path.realpath(lib))
+    try:
+        kver = os.uname().release
+        for name in ("fat", "vfat", "nls_cp437", "nls_ascii", "nls_iso8859-1"):
+            for p in glob.glob(f"/lib/modules/{kver}/kernel/**/{name}.ko*", recursive=True):
+                add(p, "/sdv/mod/" + os.path.basename(p))
+    except Exception:
+        pass
+    add(os.path.abspath(__file__), "/sdv/sd_validator.py")
+    extra = [os.path.dirname(os.path.dirname(PIL.__file__))] if HAVE_PIL else []
+    log("Packing…")
+    entries, dirs_done = [], set()
+
+    def add_dirs(p):
+        parts = os.path.dirname(p).strip("/").split("/")
+        for i in range(1, len(parts) + 1):
+            d = "/" + "/".join(parts[:i])
+            if d != "/" and d not in dirs_done:
+                dirs_done.add(d)
+                entries.append((d, 0o40755, b"", (0, 0)))
+    for d in ("/dev", "/proc", "/sys", "/tmp", "/mnt", "/root", "/sdv"):
+        if d not in dirs_done:
+            dirs_done.add(d); entries.append((d, 0o40755, b"", (0, 0)))
+    for ln, target in (("/lib", "usr/lib"), ("/bin", "usr/bin"), ("/sbin", "usr/sbin")):
+        dirs_done.add(ln); entries.append((ln, 0o120777, target.encode(), (0, 0)))
+    for p, mj, mn in (("/dev/console", 5, 1), ("/dev/tty1", 4, 1), ("/dev/null", 1, 3)):
+        entries.append((p, 0o20600, b"", (mj, mn)))
+    add_dirs("/init")
+    entries.append(("/init", 0o100755, RAM_INIT.replace("@@PATHS@@", repr(extra)).encode(), (0, 0)))
+    for dest in sorted(files):
+        add_dirs(dest)
+        with open(files[dest], "rb") as f:
+            data = f.read()
+        entries.append((dest, 0o100755 if os.access(files[dest], os.X_OK) else 0o100644, data, (0, 0)))
+    with gzip.open(out_path, "wb", compresslevel=6) as gz:
+        _cpio_newc(entries, gz)
+    return os.path.getsize(out_path)
+
+
+# ---------------- inside the RAM system ----------------
+def _libc():
+    import ctypes
+    return ctypes.CDLL(None, use_errno=True)
+
+
+def _mount(src, tgt, fs, ro=False):
+    import ctypes
+    os.makedirs(tgt, exist_ok=True)
+    if _libc().mount(src.encode(), tgt.encode(), fs.encode(), 1 if ro else 0, None) != 0:
+        raise OSError(ctypes.get_errno(), f"mount {src} failed")
+
+
+def _umount(tgt):
+    os.sync()
+    _libc().umount2(tgt.encode(), 0)
+
+
+def _load_fat_modules():
+    import ctypes, lzma, platform
+    nr = {"aarch64": 105, "armv7l": 128, "armv6l": 128, "x86_64": 175}.get(platform.machine(), 105)
+    libc = _libc()
+    for name in ("fat", "vfat", "nls_cp437", "nls_ascii", "nls_iso8859-1"):
+        for ext in (".ko", ".ko.xz"):
+            p = f"/sdv/mod/{name}{ext}"
+            if os.path.exists(p):
+                data = open(p, "rb").read()
+                if ext == ".ko.xz":
+                    data = lzma.decompress(data)
+                buf = ctypes.create_string_buffer(data, len(data))
+                libc.syscall(nr, buf, ctypes.c_ulong(len(data)), b"")
+
+
+class _Led:
+    """Green activity LED as a backup status display."""
+    def __init__(self, sim=None):
+        self.p = None if sim else next((f"/sys/class/leds/{n}" for n in ("ACT", "led0") if os.path.isdir(f"/sys/class/leds/{n}")), None)
+        self.mode = "slow"
+        if self.p:
+            try:
+                open(self.p + "/trigger", "w").write("none")
+            except Exception:
+                self.p = None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def set(self, mode):
+        self.mode = mode
+
+    def _w(self, v):
+        try:
+            open(self.p + "/brightness", "w").write("1" if v else "0")
+        except Exception:
+            pass
+
+    def _run(self):
+        while self.p:
+            m = self.mode
+            pat = {"slow": [(1, 1), (0, 1)], "fast": [(1, .1), (0, .1)], "on": [(1, 1)],
+                   "sos": [(1, .2), (0, .2)] * 3 + [(1, .6), (0, .2)] * 3 + [(1, .2), (0, .2)] * 3 + [(0, 1)]}[m]
+            for v, t in pat:
+                self._w(v); time.sleep(t)
+
+
+class _RamScreen:
+    """Full-screen graphics straight onto the framebuffer (no desktop needed). Falls back to text."""
+    BG, PANEL, FG, MUT, ACC, GOOD, BAD, WARN = (10, 15, 26), (19, 28, 46), (232, 238, 248), (141, 155, 179), (78, 161, 255), (52, 208, 122), (255, 90, 90), (255, 179, 64)
+
+    def __init__(self, sim=None):
+        self.sim, self.fb, self.n = sim, None, 0
+        if HAVE_PIL:
+            try:
+                if sim:
+                    self.w, self.h, self.bpp, self.stride = 1280, 720, 32, 1280 * 4
+                else:
+                    base = "/sys/class/graphics/fb0"
+                    self.bpp = int(open(base + "/bits_per_pixel").read())
+                    vw, vh = map(int, open(base + "/virtual_size").read().split(","))
+                    mode = open(base + "/modes").read().strip() if os.path.exists(base + "/modes") else ""
+                    m = re.search(r"(\d+)x(\d+)", mode)
+                    self.w, self.h = (int(m.group(1)), int(m.group(2))) if m else (vw, vh)
+                    self.stride = int(open(base + "/stride").read()) if os.path.exists(base + "/stride") else vw * self.bpp // 8
+                    self.fb = open("/dev/fb0", "r+b", buffering=0)
+                    try:
+                        open("/sys/class/graphics/fbcon/cursor_blink", "w").write("0")
+                    except Exception:
+                        pass
+                    sys.stdout.write("\033[?25l\033[2J"); sys.stdout.flush()
+                self.u = self.h / 1080
+                self.ok = True
+            except Exception:
+                self.ok = False
+        else:
+            self.ok = False
+
+    def F(self, size, bold=True):
+        return _font(int(size * self.u), bold)
+
+    def _blit(self, im):
+        if self.sim:
+            self.n += 1
+            open(os.path.join(self.sim, "status.txt"), "w").write(self.last_title)
+            im.save(os.path.join(self.sim, f"screen_{self.n:03d}.png"))
+            im.save(os.path.join(self.sim, "screen_last.png"))
+            return
+        if self.bpp == 32:
+            data = im.tobytes("raw", "BGRX")
+        else:                                   # 16-bit RGB565
+            from PIL import ImageChops
+            r, g, b = im.split()
+            hi = ImageChops.add(r.point(lambda v: v & 0xF8), g.point(lambda v: v >> 5))
+            lo = ImageChops.add(g.point(lambda v: (v << 3) & 0xE0), b.point(lambda v: v >> 3))
+            data = Image.merge("LA", (lo, hi)).tobytes()
+        row = self.w * self.bpp // 8
+        if row == self.stride:
+            self.fb.seek(0); self.fb.write(data)
+        else:
+            for y in range(self.h):
+                self.fb.seek(y * self.stride); self.fb.write(data[y * row:(y + 1) * row])
+
+    def show(self, title, lines=(), color=None, card=None, progress=None, stats=None, footer="", results=None):
+        self.last_title = title
+        if not self.ok:
+            c = {self.GOOD: "32", self.BAD: "31", self.WARN: "33"}.get(color, "36")
+            out = "\033[2J\033[H\033[1;37m  Modern Day SD Card Validator - RAM test mode\033[0m\n\n" + f"\033[1;{c}m  {title}\033[0m\n\n"
+            out += "".join(f"  {l}\n" for l in lines)
+            if progress is not None:
+                out += "\n  [" + "#" * int(progress * 40) + "." * (40 - int(progress * 40)) + f"] {progress * 100:.0f}%\n"
+            if stats:
+                out += "\n  " + "   ".join(f"{k}: {v}" for k, v in stats) + "\n"
+            if footer:
+                out += f"\n  \033[33m{footer}\033[0m\n"
+            sys.stdout.write(out); sys.stdout.flush()
+            return
+        W, H, u = self.w, self.h, self.u
+        im = Image.new("RGB", (W, H), self.BG)
+        d = ImageDraw.Draw(im)
+        # header
+        d.rectangle([0, 0, W, int(90 * u)], fill=(15, 22, 38))
+        d.text((int(40 * u), int(24 * u)), "Modern Day SD Card Validator", font=self.F(36), fill=self.FG)
+        d.text((W - int(40 * u), int(30 * u)), "RAM test mode · running from memory", font=self.F(26, False), fill=self.MUT, anchor="ra")
+        top = int(140 * u)
+        # card picture
+        cx = int(60 * u)
+        if card is not None:
+            art = make_card_art(card, card.get("_verdict"), card.get("_grade"), scale=0.62 * u)
+            im.paste(art, (cx, top), art)
+            tx = cx + art.width + int(60 * u)
+        else:
+            tx = int(70 * u)
+        # title + lines
+        d.text((tx, top), title, font=self.F(62), fill=color or self.FG)
+        y = top + int(100 * u)
+        for l in lines:
+            d.text((tx, y), l, font=self.F(32, False), fill=(205, 215, 232)); y += int(48 * u)
+        if progress is not None:
+            y += int(20 * u); bw = W - tx - int(70 * u)
+            d.rounded_rectangle([tx, y, tx + bw, y + int(46 * u)], radius=int(23 * u), fill=(13, 20, 36))
+            pw = max(int(46 * u), int(bw * min(1, progress)))
+            d.rounded_rectangle([tx, y, tx + pw, y + int(46 * u)], radius=int(23 * u), fill=self.ACC)
+            d.text((tx + bw, y + int(60 * u)), f"{progress * 100:.1f} %", font=self.F(34), fill=self.FG, anchor="ra")
+            y += int(110 * u)
+        if stats:
+            bx = tx
+            for k, v in stats:
+                bwid = int(250 * u)
+                d.rounded_rectangle([bx, y, bx + bwid, y + int(110 * u)], radius=int(16 * u), fill=self.PANEL)
+                d.text((bx + int(20 * u), y + int(14 * u)), k, font=self.F(22, False), fill=self.MUT)
+                d.text((bx + int(20 * u), y + int(46 * u)), str(v), font=self.F(38), fill=self.FG)
+                bx += bwid + int(20 * u)
+            y += int(140 * u)
+        if results:
+            d.text((tx, y), "Cards tested this session", font=self.F(28), fill=self.MUT); y += int(46 * u)
+            for r in results[-6:]:
+                col = self.GOOD if r["grade"] in ("A", "B") else self.BAD if r["grade"] == "F" else self.WARN
+                d.ellipse([tx, y + int(8 * u), tx + int(22 * u), y + int(30 * u)], fill=col)
+                d.text((tx + int(36 * u), y), r["line"], font=self.F(28, False), fill=self.FG); y += int(42 * u)
+        if footer:
+            d.rectangle([0, H - int(110 * u), W, H], fill=(15, 22, 38))
+            d.text((W // 2, H - int(55 * u)), footer, font=self.F(34), fill=self.WARN, anchor="mm")
+        self._blit(im)
+
+
+def ram_mode_main(sim=None):
+    """Runs as the whole system (PID 1) in RAM test mode."""
+    sim = sim or os.environ.get("SDV_SIM_DIR")
+    scr, led = _RamScreen(sim), _Led(sim)
+    mono0 = time.monotonic()
+
+    def slot():
+        if sim:
+            try:
+                with open(os.path.join(sim, "slot.json")) as f:
+                    return json.load(f)
+            except Exception:
+                return {"present": False}
+        return sd_slot_state()
+
+    def wait(present, poll=0.5, cid=None):
+        """Wait until a card is in (present=True) or out (present=False). When waiting for a card to
+        leave, a different card showing up (a very quick swap) counts too."""
+        while True:
+            cur = slot()
+            if bool(cur.get("present")) == present:
+                break
+            if not present and cid and (cur.get("sd_cid") or "").lower() != cid:
+                break
+            time.sleep(poll)
+        time.sleep(1.0)            # let the card settle
+        return slot()
+
+    def boot_mount(rw):
+        if sim:
+            return os.path.join(sim, "boot")
+        part = slot()["dev"] + "p1"
+        try:
+            _mount(part, "/mnt/boot", "vfat", ro=not rw)
+        except OSError:
+            _load_fat_modules()
+            _mount(part, "/mnt/boot", "vfat", ro=not rw)
+        return "/mnt/boot"
+
+    def boot_umount():
+        if not sim:
+            _umount("/mnt/boot")
+
+    settings, st = {}, slot()
+    if st.get("present"):
+        try:
+            bd = boot_mount(False)
+            with open(os.path.join(bd, RAM_SETTINGS)) as f:
+                settings = json.load(f)
+            boot_umount()
+        except Exception:
+            pass
+    boot_cid = (settings.get("boot_cid") or st.get("sd_cid") or "").lower()
+    passes, fmt = int(settings.get("passes", 1)), bool(settings.get("format", True))
+    started = float(settings.get("started", 0) or 0)
+    now = lambda: (started + time.monotonic() - mono0) if started else time.time()
+    results, saved = [], []
+    boot_card = {"brand": "BOOT CARD", "model": "keep it safe", "labeled_gb": std_size_gb(st.get("size", 0)), "color": "#2563eb"}
+    if st.get("present"):
+        led.set("slow")
+        scr.show("You can take out your boot card now", [
+            "This Pi is now running completely from memory.",
+            "Your boot SD card isn't needed while testing. Put it somewhere safe.",
+            "It's recognized by its chip serial and will never be erased."],
+            color=scr.GOOD, card=boot_card, footer="Take out the boot SD card to continue")
+        wait(False)
+    n = 0
+    while True:
+        led.set("slow")
+        scr.show("Insert an SD card to test", [
+            "Every card you insert is erased and 100% tested: every single bit.",
+            "Erasing only removes the card's data; it doesn't harm the card.",
+            f"Passes per card: {passes}.   Cards tested so far: {len(results)}."],
+            card={"brand": "?", "labeled_gb": 0, "color": "#33476b"},
+            results=results, footer="Done? Put your boot card back in to save the results and restart")
+        st = wait(True)
+        cid = (st.get("sd_cid") or "").lower()
+        if boot_cid and cid == boot_cid:
+            led.set("on")
+            scr.show("Boot card found: saving results", [f"Saving {len(results)} result(s) onto your boot card…"],
+                     color=scr.ACC, card=boot_card)
+            try:
+                bd = boot_mount(True)
+                os.makedirs(os.path.join(bd, RAM_RESULTS), exist_ok=True)
+                for r in results:
+                    if r["file"] in saved:
+                        continue
+                    with open(os.path.join(bd, RAM_RESULTS, r["file"]), "w") as f:
+                        json.dump(r["data"], f)
+                    saved.append(r["file"])
+                boot_umount()
+                os.sync()
+                scr.show("All saved! Restarting…", [f"{len(results)} result(s) saved. The Pi now restarts into your normal system.",
+                                                    "Open Modern Day SD Card Validator to see them in your catalog."],
+                         color=scr.GOOD, card=boot_card, results=results)
+                time.sleep(6)
+                return results
+            except Exception as e:
+                led.set("sos")
+                scr.show("Couldn't save to the boot card", [str(e)[:80], "Take the boot card out and put it back in to try again."],
+                         color=scr.BAD, card=boot_card, results=results, footer="Take out the boot card")
+                wait(False)
+                continue
+        info = {"brand": (st.get("manufacturer") or "Card").split(" (")[0].split(" /")[0], "model": st.get("sd_name", ""),
+                "labeled_gb": std_size_gb(st.get("size", 0)), "color": guess_color((st.get("manufacturer") or "").split(" (")[0]) or "#1f2a44"}
+        if not cid:
+            led.set("sos")
+            scr.show("This card can't be identified", ["Its chip serial couldn't be read, so it's skipped to be safe."],
+                     color=scr.WARN, card=info, footer="Remove the card")
+            wait(False)
+            continue
+        n += 1
+        prog = os.path.join(sim or "/tmp", f"sdv_{n}.jsonl")
+        open(prog, "w").close()
+        t = threading.Thread(target=raw_test_main, args=(st["dev"], prog), kwargs={"passes": passes, "fmt": fmt}, daemon=True)
+        t.start(); led.set("fast")
+        pos, last, bad, removed, final, phase, t0 = 0, {}, 0, False, None, "Getting ready…", time.monotonic()
+        while True:
+            alive = t.is_alive()
+            with open(prog) as f:
+                f.seek(pos); chunk = f.read(); pos = f.tell()
+            for line in chunk.splitlines():
+                try:
+                    m = json.loads(line)
+                except Exception:
+                    continue
+                if m["type"] == "progress":
+                    last = m; phase = m["phase"]; bad = m.get("errors", bad)
+                elif m["type"] == "note":
+                    phase = m["msg"]
+                elif m["type"] == "bad":
+                    bad += 1
+                elif m["type"] in ("done", "error"):
+                    final = m
+            if final is None and not removed and not slot().get("present"):
+                removed = True
+                open(prog + ".stop", "w").close()
+            if not alive and final is not None:
+                break
+            if not alive and final is None:
+                final = {"type": "error", "msg": "The test stopped unexpectedly."}
+                break
+            frac = last.get("done", 0) / max(1, last.get("total", 1))
+            el = time.monotonic() - t0
+            left = el / frac - el if frac > 0.003 else 0
+            scr.show("Testing…", [phase, f"{info['brand']} {info['model']}  ·  {human(st.get('size', 0))}  ·  serial {st.get('sd_serial', '?')}"],
+                     card=info, progress=frac,
+                     stats=[("Speed now", f"{last.get('speed', 0):.1f} MB/s"), ("Bad data", f"{bad} MB"),
+                            ("Time left", str(datetime.timedelta(seconds=int(left))))],
+                     footer="Don't remove the card until it says DONE")
+            time.sleep(1)
+        if final["type"] == "done" and not final["result"].get("stopped"):
+            removed = False
+        if removed or final["type"] == "error" or final["result"].get("stopped"):
+            led.set("sos")
+            scr.show("Not finished", ["The card was removed before the test finished, so nothing was saved."
+                                      if removed else final.get("msg", "The test stopped.")],
+                     color=scr.WARN, card=info, footer="Remove the card")
+            wait(False)
+            continue
+        res = final["result"]
+        verdict, grade, score, notes = judge(res, {"labeled_gb": info["labeled_gb"]})
+        info["_verdict"], info["_grade"] = verdict, grade
+        ok = grade not in ("F", "?")
+        stamp = datetime.datetime.fromtimestamp(now())
+        line = f"{info['brand']} {info['model']} {info['labeled_gb']} GB: {verdict.split(' - ')[0]} (grade {grade})"
+        card_meta = {k: st.get(k) for k in ("sd_cid", "sd_name", "sd_manfid", "sd_oemid", "sd_serial", "sd_date", "sd_hwrev",
+                                             "sd_fwrev", "manufacturer", "size")}
+        results.append({"grade": grade, "line": line, "file": f"{stamp:%Y%m%d_%H%M%S}_{st.get('sd_serial', n)}.json",
+                        "data": {"version": 1, "tested_at": stamp.isoformat(timespec="seconds"), "tested_ts": now(), "card": card_meta,
+                                 "meta": info, "result": res}})
+        led.set("on" if ok else "sos")
+        W, R = res["write"], res["read"]
+        scr.show(("DONE: PASS" if ok else "DONE: " + verdict.split(" - ")[0]), [
+            verdict, f"Write {W['avg']:.1f} MB/s · Read {R['avg']:.1f} MB/s · {human(res['verified_bytes'])} verified",
+            f"Bad data: {res['bad_chunks']} MB" + (f" · Real size about {human(res.get('real_capacity') or 0)}" if res.get("fake") else "")],
+            color=scr.GOOD if ok else scr.BAD, card=info, results=results,
+            footer="Remove the card. Insert the next one, or put your boot card back to finish")
+        wait(False, cid=cid)
 
 
 # --------------------------------------------------------------------------
@@ -2201,6 +2763,99 @@ def open_path(p):
         webbrowser.open("file://" + os.path.abspath(p))
 
 
+def record_test(catalog, res, meta, info, photos=(), now=None, host=None):
+    """Saves a finished test to the catalog with its picture and report. Returns (rid, row, verdict, grade, score, notes)."""
+    verdict, grade, score, notes = judge(res, meta)
+    uid_src, uid = card_uid(info)
+    if uid and not meta.get("nickname"):
+        prev = catalog.last_for_uid(uid)
+        meta["nickname"] = (prev["nickname"] if prev and prev["nickname"] else
+                            f"{meta.get('brand') or 'Card'} {meta.get('labeled_gb') or ''}GB #{hashlib.sha256(uid.encode()).hexdigest()[:4].upper()}")
+    now = now or datetime.datetime.now()
+    stamp = now.strftime("%Y%m%d_%H%M%S")
+    safe = "".join(ch for ch in (meta["nickname"] or meta["brand"] or "card") if ch.isalnum() or ch in "-_")[:30] or "card"
+    base = f"{stamp}_{safe}"
+    saved = []
+    for n, src in enumerate([p for p in photos if os.path.exists(p)], 1):
+        dst = os.path.join(PHOTO_DIR, f"{base}_photo{n}" + (".jpg" if HAVE_PIL else os.path.splitext(src)[1]))
+        try:
+            if HAVE_PIL:
+                im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
+                im.thumbnail((1400, 1400)); im.save(dst, quality=88)
+            else:
+                shutil.copy2(src, dst)
+            saved.append(dst)
+        except Exception:
+            pass
+    photo = saved[0] if saved else None
+    art = None
+    if HAVE_PIL:
+        art = os.path.join(PHOTO_DIR, base + "_card.png")
+        try:
+            make_card_art(meta, verdict, grade, out=art)
+        except Exception:
+            art = None
+    report = os.path.join(REPORT_DIR, base + ".html")
+    iops = res.get("iops") or {}
+    cid = info.get("sd_cid", "")
+    row = {"tested_at": now.strftime("%Y-%m-%d %H:%M"), **{k: meta[k] for k in ("nickname", "brand", "model", "labeled_gb",
+           "claimed_class", "claimed_app", "color", "notes", "bought_at", "price")},
+           "card_info_json": json.dumps(info), "test_id": res.get("test_id"), "card_uid": uid, "uid_source": uid_src, "full_test": int(bool(res.get("full_test"))),
+           "card_type": card_type_for(meta["labeled_gb"] or res["fs_total"] / 1e9), "cid": cid,
+           "manufacturer": info.get("manufacturer", ""), "fs_label": info.get("fs_label", ""),
+           "fs_type": info.get("fs_type", ""), "fs_total": res["fs_total"], "tested_bytes": res.get("written_bytes", 0),
+           "verified_bytes": res["verified_bytes"], "bad_mib": res["bad_chunks"], "bit_errors": res["bit_errors"],
+           "real_capacity": res.get("real_capacity"),
+           "write_avg": res["write"]["avg"], "write_min": res["write"]["min"], "write_sustained": res["write"]["sustained"],
+           "write_max": res["write"]["max"], "read_avg": res["read"]["avg"], "read_min": res["read"]["min"],
+           "read_max": res["read"]["max"], "iops_read": iops.get("read"), "iops_write": iops.get("write"),
+           "speed_rating": speed_rating(res["write"]["sustained"]) if res.get("written_bytes") else "-",
+           "app_rating": iops.get("rating", "Not tested"), "passes": res["passes_done"], "duration": res.get("duration", 0),
+           "verdict": verdict, "grade": grade, "score": score, "photo_path": photo, "photos_json": json.dumps(saved), "art_path": art,
+           "report_path": report, "host": host or f"{platform.node()} ({platform.system()} {platform.machine()})",
+           "result_json": json.dumps({k: v for k, v in res.items() if k not in ("write_samples", "read_samples")})}
+    rid = catalog.add(row)
+    hist = catalog.history(meta["nickname"], cid, uid)
+    try:
+        build_report(row, res, meta, info, notes, hist, report)
+    except Exception as e:
+        notes.append(f"(Report could not be written: {e})")
+    return rid, row, verdict, grade, score, notes
+
+
+def import_ram_results(catalog):
+    """Adds tests done in Pi RAM test mode (saved on the boot card) to the catalog. Returns how many were new."""
+    bd = boot_dir()
+    if not bd or not os.path.isdir(os.path.join(bd, RAM_RESULTS)):
+        return []
+    have = {r["test_id"] for r in catalog.all() if r["test_id"]}
+    new = []
+    for fn in sorted(os.listdir(os.path.join(bd, RAM_RESULTS))):
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(bd, RAM_RESULTS, fn)) as f:
+                d = json.load(f)
+            res, card = d["result"], d.get("card") or {}
+            if res.get("test_id") in have:
+                continue
+            m = d.get("meta") or {}
+            meta = {"nickname": "", "brand": m.get("brand") or "", "model": m.get("model") or "", "labeled_gb": m.get("labeled_gb") or 0,
+                    "claimed_class": "", "claimed_app": "", "color": m.get("color") or "#1f2a44", "bought_at": "", "price": "",
+                    "notes": "Tested in Pi RAM test mode (built-in SD slot)."}
+            info = {k: v for k, v in card.items() if v is not None}
+            info["sd_path"] = "Pi built-in SD slot (RAM test mode)"
+            when = (datetime.datetime.fromtimestamp(d["tested_ts"]) if d.get("tested_ts") else
+                    datetime.datetime.fromisoformat(d.get("tested_at")))
+            rid = record_test(catalog, res, meta, info, (), now=when,
+                              host=f"{platform.node()} (Pi RAM test mode)")[0]
+            have.add(res.get("test_id"))
+            new.append(rid)
+        except Exception:
+            continue
+    return new
+
+
 class App(tk.Tk if tk else object):
     def __init__(self):
         super().__init__()
@@ -2250,6 +2905,7 @@ class App(tk.Tk if tk else object):
         self.after(100, self.poll)
         self.bridge = PhoneBridge(self.q)
         self.load_draft()
+        self.after(1500, self.import_ram)
         self.after(4000, lambda: self.update_app(ask=False))
         self.public = []
         self.after(2500, lambda: self.sync_public(silent=True))
@@ -2774,6 +3430,25 @@ class App(tk.Tk if tk else object):
         self.pi_boot.grid(row=1, column=0, sticky="we", pady=(2, 10))
         # --- wizard (shown when the Pi runs from the SD card)
         self.pi_wiz = tk.Frame(box, bg="#1a2440", padx=16, pady=14, highlightbackground="#3b5d99", highlightthickness=1)
+        if pi_supports_tryboot():
+            ram = tk.Frame(self.pi_wiz, bg="#12321f", padx=14, pady=12, highlightbackground="#34d07a", highlightthickness=1)
+            ram.pack(fill="x", pady=(0, 14))
+            tk.Label(ram, text="🧠 Easiest: RAM test mode (no USB reader needed)", bg="#12321f", fg="#7dffb2",
+                     font=("TkDefaultFont", 13, "bold"), anchor="w").pack(fill="x")
+            tk.Label(ram, justify="left", anchor="w", bg="#12321f", fg="#d4f5e2", font=("TkDefaultFont", 11), wraplength=1040, text=(
+                "The Pi restarts into a small tester that runs completely from memory, so you can take the boot card out and "
+                "test other cards in the built-in slot. It's all on screen with big pictures: insert a card, it gets erased and "
+                "every bit tested, swap in the next one. When you're done, put your boot card back: results are saved onto it "
+                "and the Pi restarts into your normal system, where they show up in your catalog.\n"
+                "Your boot card is recognized by its chip serial and is never touched. If anything goes wrong, just unplug the "
+                "power and plug it back in: the Pi starts normally.")).pack(fill="x", pady=(6, 8))
+            rr = tk.Frame(ram, bg="#12321f"); rr.pack(fill="x")
+            self.ram_btn = ttk.Button(rr, text="🧠 Restart into RAM test mode", style="Go.TButton", command=self.pi_ram_mode)
+            self.ram_btn.pack(side="left")
+            self.ram_lbl = tk.Label(rr, text="", bg="#12321f", fg="#d4f5e2", font=("TkDefaultFont", 11))
+            self.ram_lbl.pack(side="left", padx=10)
+            tk.Label(self.pi_wiz, text="Or move the system to USB for good:", bg="#1a2440", fg=MUTED,
+                     font=("TkDefaultFont", 11, "bold"), anchor="w").pack(fill="x")
         tk.Label(self.pi_wiz, text="Free up the SD slot so you can test cards in it", bg="#1a2440", fg=FG,
                  font=("TkDefaultFont", 13, "bold"), anchor="w").pack(fill="x")
         tk.Label(self.pi_wiz, justify="left", anchor="w", bg="#1a2440", fg="#c9d6ea", font=("TkDefaultFont", 11), wraplength=1040, text=(
@@ -2784,7 +3459,7 @@ class App(tk.Tk if tk else object):
             "  4.  Shut down, take the SD card out, and power on. The Pi now runs from USB.\n"
             "  5.  Open this tab again. The SD slot is now a test slot, and each card's chip serial can be read.\n\n"
             "Pi 4, Pi 400, Pi 5 and Pi 500 can all boot from USB.\n\n"
-            "Easiest of all: plug in a cheap USB SD card reader and test cards in it on the 'Test a card' tab, "
+            "Also easy: plug in a cheap USB SD card reader and test cards in it on the 'Test a card' tab, "
             "with no need to move anything. (Only the built-in slot shows the chip serial, though.)")).pack(fill="x", pady=(6, 10))
         tk.Label(self.pi_wiz, justify="left", anchor="w", bg="#3a1218", fg="#ffb0b0", font=("TkDefaultFont", 11, "bold"), padx=10, pady=8,
                  wraplength=1020,
@@ -2969,6 +3644,83 @@ class App(tk.Tk if tk else object):
         else:
             self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  ejected - you can take the card out\n"); self.pi_log.see("end")
             messagebox.showinfo(APP, "Safe to remove the card now.")
+
+    def import_ram(self):
+        try:
+            new = import_ram_results(self.catalog)
+        except Exception:
+            new = []
+        if new:
+            self.refresh_catalog(select=new[-1])
+            self.nb.select(self.tab_cat)
+            messagebox.showinfo(APP, f"Added {len(new)} card test(s) from RAM test mode to your catalog."
+                                     + ("\n\nThey were destructive whole-card tests, so you can share them with the public "
+                                        "database (Share button)." if new else ""))
+
+    def pi_ram_mode(self):
+        st = sd_slot_state()
+        bd = boot_dir()
+        if not (st.get("present") and st.get("is_root") and st.get("sd_cid")) or not bd:
+            messagebox.showerror(APP, "RAM test mode needs this Pi to be running from its SD card (with its boot files in "
+                                      "/boot/firmware), so the boot card can be recognized.")
+            return
+        w = tk.Toplevel(self); w.title("RAM test mode"); w.configure(bg=PANEL); w.resizable(False, False); w.transient(self)
+        tk.Label(w, text="🧠 Restart into RAM test mode?", bg=PANEL, fg=FG, font=("TkDefaultFont", 15, "bold")).pack(anchor="w", padx=20, pady=(16, 6))
+        tk.Label(w, bg=PANEL, fg="#c9d6ea", justify="left", wraplength=620, font=("TkDefaultFont", 11), text=(
+            "What happens:\n"
+            "  1.  Save your work. The Pi restarts into the tester, which runs from memory.\n"
+            "  2.  When the screen says so, take out your boot card.\n"
+            "  3.  Insert a card. It's erased and every single bit tested, with the result on screen.\n"
+            "  4.  Swap in the next card as many times as you like.\n"
+            "  5.  Put your boot card back: results are saved and the Pi restarts normally.\n\n"
+            "Erasing only removes the data on the cards you insert; it doesn't harm them. Your boot card is never erased.\n"
+            "No keyboard or mouse needed in RAM mode. Unplugging the power always gets you back to normal.")).pack(anchor="w", padx=20)
+        o = tk.Frame(w, bg=PANEL); o.pack(anchor="w", padx=20, pady=10)
+        tk.Label(o, text="Passes per card:", bg=PANEL, fg=FG).pack(side="left")
+        passes = tk.IntVar(value=1)
+        ttk.Spinbox(o, from_=1, to=5, width=4, textvariable=passes, state="readonly").pack(side="left", padx=6)
+        fmt = tk.BooleanVar(value=True)
+        ttk.Checkbutton(o, text="Format each card afterwards so it's ready to use", variable=fmt).pack(side="left", padx=12)
+        b = tk.Frame(w, bg=PANEL); b.pack(fill="x", padx=20, pady=(4, 16))
+
+        def go():
+            w.destroy()
+            self.ram_btn.configure(state="disabled")
+            self.ram_lbl.configure(text="Building the RAM tester…")
+            threading.Thread(target=self._ram_prepare, args=(st, bd, passes.get(), fmt.get()), daemon=True).start()
+        ttk.Button(b, text="🧠 Restart into RAM test mode", style="Go.TButton", command=go).pack(side="right")
+        ttk.Button(b, text="Cancel", command=w.destroy).pack(side="right", padx=8)
+
+    def _ram_prepare(self, st, bd, passes, fmt):
+        def ui(fn):
+            self.after(0, fn)
+        try:
+            tmp = tempfile.mkdtemp(prefix="sdv_ram_")
+            img = os.path.join(tmp, RAM_IMG)
+            size = build_ram_image(img, log=lambda m: ui(lambda: self.ram_lbl.configure(text=m)))
+            free = shutil.disk_usage(bd).free
+            if free < size + 2_000_000:
+                raise RuntimeError(f"The boot partition needs {human(size + 2_000_000)} free but has {human(free)}.")
+            with open(os.path.join(bd, "config.txt")) as f:
+                cfg = f.read()
+            for name, text in (("tryboot.txt", make_tryboot_txt(cfg)), (RAM_CMDLINE, RAM_CMDLINE_TEXT),
+                               (RAM_SETTINGS, json.dumps({"boot_cid": st["sd_cid"].lower(), "passes": passes, "format": fmt,
+                                                          "started": time.time()}))):
+                with open(os.path.join(tmp, name), "w") as f:
+                    f.write(text)
+            script = (f'set -e; cd "{bd}"; [ -f tryboot.txt ] && ! grep -q "Modern Day SD Card Validator" tryboot.txt && '
+                      f'cp tryboot.txt tryboot.txt.sdv-backup || true; '
+                      f'cp "{tmp}/{RAM_IMG}" "{tmp}/{RAM_CMDLINE}" "{tmp}/{RAM_SETTINGS}" "{tmp}/tryboot.txt" .; sync; '
+                      f'reboot "0 tryboot"')
+            ui(lambda: self.ram_lbl.configure(text="Restarting… (enter your password if asked)"))
+            self.save_draft()
+            code, out = run_cmd(["pkexec", "sh", "-c", script], timeout=300)
+            if code != 0:
+                raise RuntimeError(out[-400:] or "Permission was refused.")
+        except Exception as e:
+            err = str(e)
+            ui(lambda: (self.ram_lbl.configure(text=""), self.ram_btn.configure(state="normal"),
+                        messagebox.showerror(APP, f"Couldn't start RAM test mode:\n{err}")))
 
     def pi_clone(self):
         for cmd in (["piclone"], ["sudo", "-n", "piclone"]):
@@ -3470,61 +4222,9 @@ class App(tk.Tk if tk else object):
 
     def complete(self, res):
         meta, info = self.run_meta, self.run_info
-        verdict, grade, score, notes = judge(res, meta)
-        uid_src, uid = card_uid(info)
-        if uid and not meta.get("nickname"):
-            prev = self.catalog.last_for_uid(uid)
-            meta["nickname"] = (prev["nickname"] if prev and prev["nickname"] else
-                                f"{meta.get('brand') or 'Card'} {meta.get('labeled_gb') or ''}GB #{hashlib.sha256(uid.encode()).hexdigest()[:4].upper()}")
-        now = datetime.datetime.now()
-        stamp = now.strftime("%Y%m%d_%H%M%S")
-        safe = "".join(ch for ch in (meta["nickname"] or meta["brand"] or "card") if ch.isalnum() or ch in "-_")[:30] or "card"
-        base = f"{stamp}_{safe}"
-        saved = []
-        for n, src in enumerate([p for p in self.photos if os.path.exists(p)], 1):
-            dst = os.path.join(PHOTO_DIR, f"{base}_photo{n}" + (".jpg" if HAVE_PIL else os.path.splitext(src)[1]))
-            try:
-                if HAVE_PIL:
-                    im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
-                    im.thumbnail((1400, 1400)); im.save(dst, quality=88)
-                else:
-                    shutil.copy2(src, dst)
-                saved.append(dst)
-            except Exception:
-                pass
-        photo = saved[0] if saved else None
-        art = None
-        if HAVE_PIL:
-            art = os.path.join(PHOTO_DIR, base + "_card.png")
-            try:
-                make_card_art(meta, verdict, grade, out=art)
-            except Exception:
-                art = None
-        report = os.path.join(REPORT_DIR, base + ".html")
+        rid, row, verdict, grade, score, notes = record_test(self.catalog, res, meta, info, self.photos)
+        report = row["report_path"]
         iops = res.get("iops") or {}
-        cid = info.get("sd_cid", "")
-        row = {"tested_at": now.strftime("%Y-%m-%d %H:%M"), **{k: meta[k] for k in ("nickname", "brand", "model", "labeled_gb",
-               "claimed_class", "claimed_app", "color", "notes", "bought_at", "price")},
-               "card_info_json": json.dumps(info), "test_id": res.get("test_id"), "card_uid": uid, "uid_source": uid_src, "full_test": int(bool(res.get("full_test"))),
-               "card_type": card_type_for(meta["labeled_gb"] or res["fs_total"] / 1e9), "cid": cid,
-               "manufacturer": info.get("manufacturer", ""), "fs_label": info.get("fs_label", ""),
-               "fs_type": info.get("fs_type", ""), "fs_total": res["fs_total"], "tested_bytes": res.get("written_bytes", 0),
-               "verified_bytes": res["verified_bytes"], "bad_mib": res["bad_chunks"], "bit_errors": res["bit_errors"],
-               "real_capacity": res.get("real_capacity"),
-               "write_avg": res["write"]["avg"], "write_min": res["write"]["min"], "write_sustained": res["write"]["sustained"],
-               "write_max": res["write"]["max"], "read_avg": res["read"]["avg"], "read_min": res["read"]["min"],
-               "read_max": res["read"]["max"], "iops_read": iops.get("read"), "iops_write": iops.get("write"),
-               "speed_rating": speed_rating(res["write"]["sustained"]) if res.get("written_bytes") else "-",
-               "app_rating": iops.get("rating", "Not tested"), "passes": res["passes_done"], "duration": res.get("duration", 0),
-               "verdict": verdict, "grade": grade, "score": score, "photo_path": photo, "photos_json": json.dumps(saved), "art_path": art,
-               "report_path": report, "host": f"{platform.node()} ({platform.system()} {platform.machine()})",
-               "result_json": json.dumps({k: v for k, v in res.items() if k not in ("write_samples", "read_samples")})}
-        rid = self.catalog.add(row)
-        hist = self.catalog.history(meta["nickname"], cid, uid)
-        try:
-            build_report(row, res, meta, info, notes, hist, report)
-        except Exception as e:
-            notes.append(f"(Report could not be written: {e})")
         self.last_report = report
         self.last_rid = rid
         self.report_btn.configure(state="normal")
@@ -3828,6 +4528,9 @@ def cli_test(path, gb):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--ram-sim":
+        ram_mode_main(sim=sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) >= 3 and sys.argv[1] == "--raw-test":
         a = sys.argv[1:]
         opt = lambda k, d=None: a[a.index(k) + 1] if k in a else d
