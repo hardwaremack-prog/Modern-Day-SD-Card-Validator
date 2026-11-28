@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.2"
+VERSION = "1.3"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -52,6 +52,19 @@ DB_PATH = os.path.join(CATALOG_DIR, "catalog.db")
 PHOTO_DIR = os.path.join(CATALOG_DIR, "photos")
 REPORT_DIR = os.path.join(CATALOG_DIR, "reports")
 SETTINGS_PATH = os.path.join(CATALOG_DIR, "settings.json")
+DRAFT_PATH = os.path.join(CATALOG_DIR, "draft.json")
+
+
+def row_photos(r):
+    """All saved photos of a catalog entry (oldest entries only have photo_path)."""
+    out = []
+    try:
+        out = [p for p in json.loads(r["photos_json"] or "[]") if p]
+    except Exception:
+        pass
+    if not out and r["photo_path"]:
+        out = [r["photo_path"]]
+    return [p for p in out if os.path.exists(p)]
 
 
 def load_settings():
@@ -989,7 +1002,7 @@ COLUMNS = [
     ("notes", "TEXT"), ("photo_path", "TEXT"), ("art_path", "TEXT"), ("report_path", "TEXT"),
     ("result_json", "TEXT"), ("host", "TEXT"), ("bought_at", "TEXT"), ("price", "TEXT"),
     ("card_info_json", "TEXT"), ("test_id", "TEXT"), ("full_test", "INTEGER"), ("shared", "TEXT"),
-    ("card_uid", "TEXT"), ("uid_source", "TEXT"),
+    ("card_uid", "TEXT"), ("uid_source", "TEXT"), ("photos_json", "TEXT"),
 ]
 
 
@@ -1046,8 +1059,7 @@ class Catalog:
     def delete(self, rid):
         r = self.get(rid)
         if r:
-            for k in ("photo_path", "art_path", "report_path"):
-                p = r[k]
+            for p in [r["photo_path"], r["art_path"], r["report_path"]] + row_photos(r):
                 if p and os.path.exists(p) and os.path.dirname(os.path.abspath(p)).startswith(os.path.abspath(CATALOG_DIR)):
                     try:
                         os.remove(p)
@@ -1115,7 +1127,12 @@ def build_report(row, res, meta, info, notes, history, path):
     col = "#d84040" if grade == "F" else "#2f9e5c" if grade in ("A", "B") else "#d98c1e" if grade != "?" else "#707080"
     def tr(k, v):
         return f"<tr><th>{e(k)}</th><td>{v}</td></tr>"
-    imgs = "".join(f'<img src="{img_b64(p)}" alt="card">' for p in (row.get("photo_path"), row.get("art_path")) if p and os.path.exists(p))
+    try:
+        pics = json.loads(row.get("photos_json") or "[]")
+    except Exception:
+        pics = []
+    pics = (pics or [row.get("photo_path")]) + [row.get("art_path")]
+    imgs = "".join(f'<img src="{img_b64(p)}" alt="card">' for p in pics if p and os.path.exists(p))
     card_rows = [tr("Nickname", e(meta.get("nickname") or "-")), tr("Brand / model", e(f"{meta.get('brand') or '-'} {meta.get('model') or ''}")),
                  tr("Label capacity", f"{meta.get('labeled_gb') or '?'} GB ({card_type_for(meta.get('labeled_gb'))})"),
                  tr("Label speed", e(f"{meta.get('claimed_class')}  {meta.get('claimed_app') or ''}")),
@@ -1540,7 +1557,7 @@ def deep_scan(path=None, photo=None):
 # Phone bridge: scan a QR code, take a photo of the label with your phone
 # --------------------------------------------------------------------------
 PHONE_PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Send a label photo</title><style>body{margin:0;background:#0a0f1a;color:#e8eef8;font:17px system-ui,sans-serif;text-align:center;padding:28px 18px}
+<title>Send a label photo</title><style>*{box-sizing:border-box}body{margin:0;background:#0a0f1a;color:#e8eef8;font:17px system-ui,sans-serif;text-align:center;padding:28px 18px}
 h1{font-size:24px;margin:8px 0 6px}p{color:#9fb0c9}.b{display:block;width:100%;padding:22px;border:0;border-radius:18px;font-size:21px;font-weight:800;
 background:linear-gradient(135deg,#2f7cf6,#2563eb);color:#fff;margin:22px 0}#st{font-size:18px;min-height:30px}img{max-width:100%;border-radius:14px;margin-top:10px}</style></head>
 <body><div style="font-size:46px">&#128247;</div><h1>Photo of the SD card label</h1><p>Hold the card close, label facing the camera, in good light. Fill the screen with the card.</p>
@@ -1765,6 +1782,9 @@ class App(tk.Tk if tk else object):
         self.color = "#1f2a44"
         self.last_report = None
         self.last_rid = None
+        self.photos = []
+        self._gidx = {}
+        self._draft_ready = False
         self._auto_gb = None
         self._color_user = False
         self._imgrefs = {}
@@ -1785,6 +1805,7 @@ class App(tk.Tk if tk else object):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.poll)
         self.bridge = PhoneBridge(self.q)
+        self.load_draft()
         self.after(4000, lambda: self.update_app(ask=False))
 
     # ---------------------------------------------------------------- style
@@ -2106,6 +2127,7 @@ class App(tk.Tk if tk else object):
         if c and c[1]:
             self._color_user = True
             self.color = c[1]
+            self.save_draft()
             self.color_btn.configure(bg=self.color, activebackground=self.color)
             self.schedule_art()
 
@@ -2136,25 +2158,127 @@ class App(tk.Tk if tk else object):
         else:
             canvas.create_text(cw // 2, ch // 2, text="No picture", fill=MUTED)
 
+    # ------------------------------------------------ autosave
+    def _draft_vars(self):
+        d = {k: v for k, v in self.v.items()}
+        d.update({"mode": self.mode, "quick_gb": self.quick_gb, "passes": self.passes})
+        return d
+
+    def save_draft(self, *_):
+        if not getattr(self, "_draft_ready", False):
+            return
+        try:
+            d = {k: v.get() for k, v in self._draft_vars().items()}
+            d.update({"color": self.color, "color_user": getattr(self, "_color_user", False), "photos": self.photos,
+                      "iops": self.do_iops.get(), "cleanup": self.do_clean.get(), "saved": datetime.datetime.now().isoformat()})
+            os.makedirs(CATALOG_DIR, exist_ok=True)
+            tmp = DRAFT_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f, indent=1)
+            os.replace(tmp, DRAFT_PATH)
+        except Exception:
+            pass
+
+    def load_draft(self):
+        try:
+            with open(DRAFT_PATH, encoding="utf-8") as f:
+                d = json.load(f)
+            for k, var in self._draft_vars().items():
+                if k in d and d[k] not in (None, ""):
+                    var.set(d[k])
+            if d.get("color"):
+                self.color = d["color"]; self._color_user = d.get("color_user", False)
+                self.color_btn.configure(bg=self.color, activebackground=self.color)
+            self.photos = [p for p in d.get("photos", []) if os.path.exists(p)]
+            self.photo_src = self.photos[-1] if self.photos else None
+            self.do_iops.set(d.get("iops", True)); self.do_clean.set(d.get("cleanup", True))
+            if any(d.get(k) for k in ("nickname", "brand", "model", "labeled_gb")) or self.photos:
+                self.phase_lbl.configure(text="Welcome back - your unfinished card details were restored")
+        except Exception:
+            pass
+        for var in self._draft_vars().values():
+            var.trace_add("write", self.save_draft)
+        self._draft_ready = True
+        self.update_art()
+
+    def clear_draft(self):
+        try:
+            os.remove(DRAFT_PATH)
+        except OSError:
+            pass
+
+    # ------------------------------------------------ picture gallery (◀ ▶)
+    def _gallery(self, canvas, key, items):
+        """items: file paths and/or PIL images. Draws the current one with ◀ ▶ buttons."""
+        if not items:
+            self._show_on(canvas, key)
+            return
+        idx = self._gidx.get(key, 0) % len(items)
+        self._gidx[key] = idx
+        it = items[idx]
+        if isinstance(it, str):
+            self._show_on(canvas, key, path=it)
+        else:
+            self._show_on(canvas, key, pil=it)
+        if len(items) < 2:
+            return
+        cw, ch = int(canvas["width"]), int(canvas["height"])
+        for side, sym, x, d in (("prev", "◀", 3, -1), ("next", "▶", cw - 25, 1)):
+            tag = f"{key}_{side}"
+            canvas.create_rectangle(x, ch - 25, x + 22, ch - 3, fill="#101828", outline="#4ea1ff", width=1, tags=tag)
+            cx, cy = x + 11, ch - 14
+            pts = (cx + 4, cy - 6, cx + 4, cy + 6, cx - 5, cy) if d < 0 else (cx - 4, cy - 6, cx - 4, cy + 6, cx + 5, cy)
+            canvas.create_polygon(*pts, fill="white", outline="", tags=tag)
+            canvas.tag_bind(tag, "<Button-1>", lambda e, k=key, dd=d: self._gstep(k, dd))
+            canvas.tag_bind(tag, "<Enter>", lambda e, c=canvas: c.configure(cursor="hand2"))
+            canvas.tag_bind(tag, "<Leave>", lambda e, c=canvas: c.configure(cursor=""))
+        canvas.create_rectangle(cw // 2 - 20, ch - 23, cw // 2 + 20, ch - 5, fill="#101828", outline="")
+        canvas.create_text(cw // 2, ch - 14, text=f"{idx + 1}/{len(items)}", fill="white", font=("TkDefaultFont", 8))
+
+    def _gstep(self, key, d):
+        self._gidx[key] = self._gidx.get(key, 0) + d
+        if key == "pic":
+            self.update_art()
+        else:
+            self.show_entry(keep=True)
+
+    def _pic_items(self):
+        items = [p for p in self.photos if os.path.exists(p)]
+        if HAVE_PIL:
+            items.append(make_card_art(self.meta(), scale=0.5))
+        return items
+
     def update_art(self):
         self._art_job = None
-        if self.photo_src:
-            self._show_on(self.pic_canvas, "pic", path=self.photo_src)
-        elif HAVE_PIL:
-            self._show_on(self.pic_canvas, "pic", pil=make_card_art(self.meta(), scale=0.5))
-        else:
-            self._show_on(self.pic_canvas, "pic")
+        self._gallery(self.pic_canvas, "pic", self._pic_items())
+        self.save_draft()
+
+    def _add_photo_path(self, p):
+        self.photos.append(p)
+        self.photo_src = p
+        self._gidx["pic"] = len(self.photos) - 1
+        self.update_art()
+        self.scan(auto=True)
 
     def add_photo(self):
-        p = filedialog.askopenfilename(title="Photo of the SD card",
-                                       filetypes=[("Pictures", "*.jpg *.jpeg *.png *.gif *.bmp *.webp *.heic"), ("All", "*.*")])
-        if p:
-            self.photo_src = p
+        ps = filedialog.askopenfilenames(title="Photos of the SD card (pick one or more)",
+                                         filetypes=[("Pictures", "*.jpg *.jpeg *.png *.gif *.bmp *.webp *.heic"), ("All", "*.*")])
+        for p in ps:
+            self.photos.append(p)
+        if ps:
+            self.photo_src = ps[-1]
+            self._gidx["pic"] = len(self.photos) - 1
             self.update_art()
             self.scan(auto=True)
 
     def clear_photo(self):
-        self.photo_src = None
+        i = self._gidx.get("pic", 0)
+        if self.photos and i < len(self.photos):
+            self.photos.pop(i)              # remove the photo being shown
+        elif self.photos:
+            self.photos.pop()
+        self.photo_src = self.photos[-1] if self.photos else None
+        self._gidx["pic"] = max(0, min(i, len(self.photos) - 1))
         self.update_art()
 
     def webcam(self):
@@ -2177,9 +2301,7 @@ class App(tk.Tk if tk else object):
             return
         p = os.path.join(PHOTO_DIR, f"webcam_{int(time.time())}.png")
         cv2.imwrite(p, frame)
-        self.photo_src = p
-        self.update_art()
-        self.scan(auto=True)
+        self._add_photo_path(p)
 
     # ----------------------------------------------------------- phone
     def phone_photo(self):
@@ -2399,7 +2521,8 @@ class App(tk.Tk if tk else object):
             if getattr(self, "phone_status", None):
                 self.phone_status.configure(text="📱 Phone connected - take the photo on your phone")
         elif t == "phone_photo":
-            self.photo_src = m["path"]
+            self.photos.append(m["path"]); self.photo_src = m["path"]
+            self._gidx["pic"] = len(self.photos) - 1
             self.update_art()
             if getattr(self, "phone_win", None):
                 try:
@@ -2442,6 +2565,18 @@ class App(tk.Tk if tk else object):
             self.finish_ui()
             self.phase_lbl.configure(text="Error")
             self.result_txt.insert("end", f"\nTest stopped with an error:\n{m['msg']}\n", "bad")
+            try:
+                meta = getattr(self, "run_meta", None) or self.meta()
+                rid = self.catalog.add({"tested_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                        **{k: meta.get(k) for k in ("nickname", "brand", "model", "labeled_gb", "claimed_class",
+                                                                    "claimed_app", "color", "notes", "bought_at", "price")},
+                                        "verdict": "ERROR - " + m["msg"][:120], "grade": "?", "full_test": 0,
+                                        "photos_json": json.dumps(self.photos), "photo_path": self.photos[0] if self.photos else None,
+                                        "host": f"{platform.node()} ({platform.system()} {platform.machine()})"})
+                self.refresh_catalog(select=rid)
+                self.result_txt.insert("end", f"Saved to the catalog as #{rid} so nothing is lost.\n", "muted")
+            except Exception:
+                pass
             messagebox.showerror(APP, m["msg"])
         elif t == "done":
             self.finish_ui()
@@ -2498,17 +2633,19 @@ class App(tk.Tk if tk else object):
         stamp = now.strftime("%Y%m%d_%H%M%S")
         safe = "".join(ch for ch in (meta["nickname"] or meta["brand"] or "card") if ch.isalnum() or ch in "-_")[:30] or "card"
         base = f"{stamp}_{safe}"
-        photo = None
-        if self.photo_src and os.path.exists(self.photo_src):
-            photo = os.path.join(PHOTO_DIR, base + "_photo" + (".jpg" if HAVE_PIL else os.path.splitext(self.photo_src)[1]))
+        saved = []
+        for n, src in enumerate([p for p in self.photos if os.path.exists(p)], 1):
+            dst = os.path.join(PHOTO_DIR, f"{base}_photo{n}" + (".jpg" if HAVE_PIL else os.path.splitext(src)[1]))
             try:
                 if HAVE_PIL:
-                    im = ImageOps.exif_transpose(Image.open(self.photo_src)).convert("RGB")
-                    im.thumbnail((1200, 1200)); im.save(photo, quality=88)
+                    im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
+                    im.thumbnail((1400, 1400)); im.save(dst, quality=88)
                 else:
-                    shutil.copy2(self.photo_src, photo)
+                    shutil.copy2(src, dst)
+                saved.append(dst)
             except Exception:
-                photo = None
+                pass
+        photo = saved[0] if saved else None
         art = None
         if HAVE_PIL:
             art = os.path.join(PHOTO_DIR, base + "_card.png")
@@ -2532,7 +2669,7 @@ class App(tk.Tk if tk else object):
                "read_max": res["read"]["max"], "iops_read": iops.get("read"), "iops_write": iops.get("write"),
                "speed_rating": speed_rating(res["write"]["sustained"]) if res.get("written_bytes") else "-",
                "app_rating": iops.get("rating", "Not tested"), "passes": res["passes_done"], "duration": res.get("duration", 0),
-               "verdict": verdict, "grade": grade, "score": score, "photo_path": photo, "art_path": art,
+               "verdict": verdict, "grade": grade, "score": score, "photo_path": photo, "photos_json": json.dumps(saved), "art_path": art,
                "report_path": report, "host": f"{platform.node()} ({platform.system()} {platform.machine()})",
                "result_json": json.dumps({k: v for k, v in res.items() if k not in ("write_samples", "read_samples")})}
         rid = self.catalog.add(row)
@@ -2584,7 +2721,10 @@ class App(tk.Tk if tk else object):
         self.pbar["value"] = 1000
         self.live["eta"].configure(text="0:00:00")
         self.photo_src = None
+        self.photos = []
+        self._gidx["pic"] = 0
         self.update_art()
+        self.clear_draft()
         self.bell()
 
     # ------------------------------------------------------- catalog
@@ -2605,12 +2745,17 @@ class App(tk.Tk if tk else object):
         s = self.tree.selection()
         return self.catalog.get(int(s[0])) if s else None
 
-    def show_entry(self):
+    def show_entry(self, keep=False):
         r = self.sel()
         if not r:
             return
-        p = r["photo_path"] if r["photo_path"] and os.path.exists(r["photo_path"]) else r["art_path"]
-        self._show_on(self.det_img, "det", path=p if p and os.path.exists(p) else None)
+        if not keep and getattr(self, "_det_rid", None) != r["id"]:
+            self._gidx["det"] = 0
+        self._det_rid = r["id"]
+        items = row_photos(r) + ([r["art_path"]] if r["art_path"] and os.path.exists(r["art_path"]) else [])
+        self._gallery(self.det_img, "det", items)
+        if keep:
+            return
         t = self.det_txt
         t.delete("1.0", "end")
         t.insert("end", f"{r['nickname'] or r['brand'] or 'Card'}\n")
@@ -2653,8 +2798,9 @@ class App(tk.Tk if tk else object):
         self.v["claimed_app"].set(r["claimed_app"] or APP_OPTIONS[0])
         if r["color"]:
             self.color = r["color"]; self.color_btn.configure(bg=self.color)
-        if r["photo_path"] and os.path.exists(r["photo_path"]):
-            self.photo_src = r["photo_path"]
+        self.photos = row_photos(r)
+        self.photo_src = self.photos[-1] if self.photos else None
+        self._gidx["pic"] = 0
         self.update_art()
         self.nb.select(self.tab_test)
 
@@ -2670,7 +2816,17 @@ class App(tk.Tk if tk else object):
             if not messagebox.askyesno(APP, "A test is running. Stop it and quit?"):
                 return
             self.engine.stop()
-            self.engine.join(timeout=5)
+            self.engine.join(timeout=8)
+            try:                                   # save the partial result before closing
+                while True:
+                    m = self.q.get_nowait()
+                    if m["type"] in ("done", "error"):
+                        self.handle(m) if m["type"] == "done" else None
+            except queue.Empty:
+                pass
+            except Exception:
+                pass
+        self.save_draft()
         self.bridge.stop()
         self.destroy()
 
