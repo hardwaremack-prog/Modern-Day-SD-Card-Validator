@@ -1790,8 +1790,15 @@ class App(tk.Tk if tk else object):
         self._imgrefs = {}
         self._art_job = None
         self._style()
+        top = tk.Frame(self, bg=BG)
+        top.pack(fill="x", padx=10, pady=(8, 0))
+        tk.Label(top, text="💾 " + APP, bg=BG, fg=FG, font=("TkDefaultFont", 13, "bold")).pack(side="left")
+        self.upd_btn = ttk.Button(top, text="⟳ Check for updates", command=lambda: self.update_app(ask=True))
+        self.upd_btn.pack(side="right")
+        self.ver_lbl = tk.Label(top, text=f"Version {VERSION}", bg=BG, fg=MUTED)
+        self.ver_lbl.pack(side="right", padx=10)
         nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=10, pady=10)
+        nb.pack(fill="both", expand=True, padx=10, pady=(4, 10))
         self.nb = nb
         self.tab_test = ttk.Frame(nb, style="Bg.TFrame")
         self.tab_cat = ttk.Frame(nb, style="Bg.TFrame")
@@ -1934,11 +1941,7 @@ class App(tk.Tk if tk else object):
         self.stop_btn.pack(side="left", padx=8)
         ttk.Label(left, text="Your files on the card are not touched.\nOnly free space is used for test files.",
                   style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
-        vr = ttk.Frame(left, style="Panel.TFrame"); vr.pack(fill="x", side="bottom", pady=(8, 0))
-        self.ver_lbl = ttk.Label(vr, text=f"Version {VERSION}", style="Muted.TLabel")
-        self.ver_lbl.pack(side="left")
-        self.upd_btn = ttk.Button(vr, text="⟳ Check for updates", command=lambda: self.update_app(ask=True))
-        self.upd_btn.pack(side="right")
+
 
         # right: live view
         right.columnconfigure(0, weight=1)
