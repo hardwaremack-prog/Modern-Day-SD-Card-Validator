@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Community chat
+    url: https://github.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/discussions
+    about: Say hi, ask which card to buy, or talk about a card you tested.
+  - name: 📊 The Flash Standard (all results)
+    url: https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/
+    about: Browse every card the community has tested.
+  - name: ➕ Add a card result
+    url: https://github.com/hardwaremack-prog/Modern-Day-SD-Card-Validator#-easy-install
+    about: Run a FULL test in the app and press "Share with community". The app fills in the post for you.
