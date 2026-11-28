@@ -126,7 +126,7 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <div class="tbl"><table><thead><tr><th>Brand</th><th>Tests</th><th>Passed</th><th>Fakes</th><th>Avg write</th><th>Avg read</th><th>Sold at</th></tr></thead><tbody id="brandRows"></tbody></table></div>
 
 <h2 id="join">Add your card in 3 steps</h2>
-<p class="sub">It's free, it works on Windows and Raspberry Pi, and it never touches your own files.</p>
+<p class="sub">It's free, it works on Windows and Raspberry Pi, and it never touches your own files. For the most genuine test, <a href="#pi">use a Raspberry Pi</a>.</p>
 <div class="steps">
   <div class="step"><div class="n">1</div><h3>Install the free app</h3><p>Use the one-line installer below for Windows or Raspberry Pi. (Just curious? <a href="test.html">Try the browser tester</a>, but its results stay private.)</p></div>
   <div class="step"><div class="n">2</div><h3>Run the destructive test</h3><p>Press <b>Scan card</b>, tick <b>⚠ Full-card test</b>, then press Start. It erases the card's data (the card isn't harmed) and checks <b>100% of it</b>. Go get a coffee.</p></div>
@@ -137,6 +137,16 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
 <h3 style="margin:6px 0 0">🍓 Raspberry Pi / Linux (paste in Terminal)</h3>
 <div class="code"><span>curl -fsSL https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/install_pi.sh | bash</span><button>Copy</button></div>
 <p><a class="btn" href="https://github.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/archive/refs/heads/main.zip">📦 Or download the ZIP</a></p>
+
+<h2 id="pi">🍓 Best test bench: a Raspberry Pi</h2>
+<p class="sub">Any computer works, but a Raspberry Pi gives the most genuine, authentic test. Here's why.</p>
+<div class="honest">
+  <div><b>No card reader in the way.</b> The Pi's built-in slot wires the card straight to the processor. A USB card reader sits in the middle and can slow things down, hide errors, or make one card look different from reader to reader.</div>
+  <div><b>It reads the card's chip ID.</b> Only a built-in slot can read the card's permanent chip ID: who really made it, the model name, the manufacture date and the serial number. USB readers hide it. A fake that says "SanDisk" on the label often has a different maker in its chip ID.</div>
+  <div><b>Everyone's results line up.</b> Pis are the same everywhere, so a card tested on one Pi can be compared with the same card tested on another Pi anywhere in the world. That's what makes a real standard. Results from a Pi's built-in slot get a 🍓 on this page.</div>
+  <div><b>Cheap, and no extra reader needed.</b> A Raspberry Pi 400 is sometimes on sale for around $39 with a 32 GB card. With <b>RAM test mode</b> the Pi runs from memory, so you take the boot card out and test card after card in the built-in slot.</div>
+</div>
+<p style="color:var(--mut);font-size:14px;margin-top:10px">One honest note: the slot has a top speed (about 40–50 MB/s on a Pi 4 or 400, about 90–100 MB/s on a Pi 5 or 500). Faster cards show that top speed, so for top-speed bragging rights a fast USB 3 reader can show more. For capacity, errors, fakes and the chip ID, the Pi is the most trustworthy.</p>
 
 <h2>How the data stays honest</h2>
 <p class="sub">Nobody pays to be on this page, and nobody can buy a better score.</p>
@@ -256,7 +266,7 @@ function openModel(key){
    <div class="tbl"><table><thead><tr><th>Date</th><th>Result</th><th>Real size</th><th>Write</th><th>Read</th><th>Class</th><th>Bought</th><th>By</th></tr></thead><tbody>
    ${g.tests.map(t => `<tr><td>${esc(t.tested_on)}</td><td style="color:${t.fake ? "var(--bad)" : t.bad_mib ? "var(--warn)" : "var(--good)"}">${esc(t.verdict.split(" - ")[0])} · ${esc(t.grade)}</td>
    <td>${t.fake ? `<b style="color:var(--bad)">${num(t.real_gb).toFixed(1)} GB</b>` : num(t.shows_gb).toFixed(1) + " GB"}</td><td>${num(t.write_avg).toFixed(1)}</td><td>${num(t.read_avg).toFixed(1)}</td>
-   <td>${esc(t.speed_rating)}${t.source === "web" ? " 🌐" : ""}</td><td>${esc(t.bought_at)} ${esc(t.price)}</td><td>${t.issue ? `<a href="${GH}/issues/${+t.issue}" target="_blank">@${esc(t.submitted_by)}</a>` : esc(t.submitted_by || "")}</td></tr>`).join("")}
+   <td>${esc(t.speed_rating)}${t.source === "web" ? " 🌐" : ""}${t.uid_source === "chip" ? ' <span title="Tested in a Raspberry Pi built-in slot (chip ID read)">🍓</span>' : ""}</td><td>${esc(t.bought_at)} ${esc(t.price)}</td><td>${t.issue ? `<a href="${GH}/issues/${+t.issue}" target="_blank">@${esc(t.submitted_by)}</a>` : esc(t.submitted_by || "")}</td></tr>`).join("")}
    </tbody></table></div>
    <div class="chat"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><b style="font-size:17px">💬 Chat about this card</b>
    ${newestIssue ? `<a class="btn pri" target="_blank" href="${GH}/issues/${+newestIssue}#new_comment_field">Leave a comment</a>` : ""}</div>
