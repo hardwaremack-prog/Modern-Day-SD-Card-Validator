@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.4"
+VERSION = "1.5"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -233,6 +233,16 @@ else:
 
         def write(self, data):
             n = len(data)
+            if self.direct and n not in (CHUNK, 4096) and n % 512 == 0 and n < CHUNK:
+                self.big.seek(0); self.big.write(data)
+                mv = memoryview(self.big)
+                try:
+                    w = os.write(self.fd, mv[:n])
+                finally:
+                    mv.release()
+                if w != n:
+                    raise OSError(errno.ENOSPC, "short write")
+                return
             if self.direct and n in (CHUNK, 4096):
                 b = self._buf(n); b.seek(0); b.write(data)
                 try:
@@ -247,6 +257,13 @@ else:
                 raise OSError(errno.ENOSPC, "short write")
 
         def read(self, n=CHUNK):
+            if self.direct and n not in (CHUNK, 4096) and n % 512 == 0 and n < CHUNK:
+                mv = memoryview(self.big)
+                try:
+                    got = os.readv(self.fd, [mv[:n]])
+                finally:
+                    mv.release()
+                return self.big[:got]
             if self.direct and n in (CHUNK, 4096):
                 b = self._buf(n)
                 try:
@@ -1554,6 +1571,416 @@ def deep_scan(path=None, photo=None):
 
 
 # --------------------------------------------------------------------------
+# Raspberry Pi: use the built-in SD slot as a test slot
+# --------------------------------------------------------------------------
+def pi_model():
+    try:
+        with open("/proc/device-tree/model") as f:
+            return f.read().strip("\x00\n ")
+    except Exception:
+        return ""
+
+
+def is_pi():
+    return os.environ.get("SDV_FORCE_PI") == "1" or "raspberry pi" in pi_model().lower()
+
+
+def _disk_of(name):
+    name = os.path.basename(name or "")
+    if name.startswith(("mmcblk", "nvme")):
+        return re.sub(r"p\d+$", "", name)
+    return name.rstrip("0123456789")
+
+
+def root_disk():
+    """The disk the running system lives on, e.g. 'mmcblk0', 'sda', 'nvme0n1'."""
+    try:
+        src = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        src = ""
+    if src in ("", "/dev/root"):
+        try:
+            with open("/proc/cmdline") as f:
+                m = re.search(r"root=(\S+)", f.read())
+            src = m.group(1) if m else src
+            if src.startswith("PARTUUID="):
+                p = os.path.join("/dev/disk/by-partuuid", src.split("=", 1)[1])
+                src = os.path.realpath(p) if os.path.exists(p) else src
+        except Exception:
+            pass
+    return _disk_of(os.path.realpath(src) if src.startswith("/dev/") else src)
+
+
+def _read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except Exception:
+        return default
+
+
+def sd_slot_state():
+    """What's in the Pi's SD slot right now."""
+    root = root_disk()
+    st = {"root": root, "present": False, "busy": root.startswith("mmcblk")}
+    try:
+        disks = sorted(d for d in os.listdir("/sys/block") if re.fullmatch(r"mmcblk\d+", d))
+    except Exception:
+        disks = []
+    for d in disks:
+        if _read(f"/sys/block/{d}/device/type") not in ("SD", ""):
+            continue                       # skip built-in eMMC (Compute Modules)
+        size = int(_read(f"/sys/block/{d}/size", "0") or 0) * 512
+        if not size:
+            continue
+        st.update(present=True, disk=d, dev=f"/dev/{d}", size=size, is_root=(d == root))
+        for k in ("cid", "name", "manfid", "oemid", "serial", "date", "hwrev", "fwrev"):
+            st["sd_" + k] = _read(f"/sys/block/{d}/device/{k}")
+        try:
+            st["manufacturer"] = SD_MANUFACTURERS.get(int(st["sd_manfid"], 16), f"Unknown (ID {st['sd_manfid']})")
+        except Exception:
+            st["manufacturer"] = "?"
+        parts = []
+        try:
+            out = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,LABEL", st["dev"]],
+                                 capture_output=True, text=True, timeout=5).stdout
+            for c in (json.loads(out).get("blockdevices", [{}])[0].get("children") or []):
+                parts.append({"dev": "/dev/" + c["name"], "size": int(c.get("size") or 0), "fs": c.get("fstype") or "",
+                              "mount": c.get("mountpoint") or "", "label": c.get("label") or ""})
+        except Exception:
+            pass
+        st["parts"] = parts
+        break
+    return st
+
+
+def slot_test_partition(st):
+    """Best partition to test on: the biggest one with a file system we can write to."""
+    ok = [p for p in st.get("parts", []) if p["fs"] in ("vfat", "exfat", "ntfs", "ext4", "ext3", "ext2", "f2fs", "btrfs")]
+    return max(ok, key=lambda p: p["size"]) if ok else None
+
+
+def run_cmd(args, timeout=120):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except Exception as e:
+        return 1, str(e)
+
+
+# --------------------------------------------------------------------------
+# Destructive whole-card test (runs as admin in a helper process)
+# --------------------------------------------------------------------------
+def classify_chunk(data, exp, session, idx):
+    """None if good, else (kind, bit_errors)."""
+    if data is not None and data == exp:
+        return None
+    if data is None or len(data) < HDR.size:
+        return "unreadable", CHUNK * 8
+    data = bytes(data)
+    bits = bit_errors(data, exp)
+    m, s, j = HDR.unpack_from(data)
+    if m == MAGIC and s == session and j != idx:
+        return "alias", bits
+    if m == MAGIC and s != session:
+        return "stale", bits
+    if data in (ZERO_CHUNK, FF_CHUNK):
+        return "blank", bits
+    return "corrupt", bits
+
+
+def _ps_json(script, timeout=30):
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
+                         timeout=timeout, creationflags=0x08000000)
+    return json.loads(out.stdout or "null")
+
+
+def win_disk_for_letter(letter):
+    """Disk number + safety facts for a drive letter (Windows)."""
+    ps = ("$ErrorActionPreference='Stop';"
+          f"$p=Get-Partition -DriveLetter {letter[0]};$d=Get-Disk -Number $p.DiskNumber;"
+          "[pscustomobject]@{Number=$d.Number;FriendlyName=$d.FriendlyName;Size=$d.Size;IsBoot=$d.IsBoot;IsSystem=$d.IsSystem;"
+          "Bus=[string]$d.BusType;Removable=$true}|ConvertTo-Json")
+    return _ps_json(ps)
+
+
+def destructive_target(path=None, dev=None):
+    """Work out which whole disk to wipe, and refuse anything unsafe. Returns dict or raises."""
+    if IS_WIN:
+        if not path:
+            raise RuntimeError("Pick the SD card's drive letter first.")
+        d = win_disk_for_letter(mount_point(path))
+        if not d:
+            raise RuntimeError("Couldn't find the disk behind that drive letter.")
+        sysd = os.environ.get("SystemDrive", "C:")[0]
+        try:
+            sysnum = win_disk_for_letter(sysd).get("Number")
+        except Exception:
+            sysnum = -1
+        if d.get("IsBoot") or d.get("IsSystem") or d.get("Number") in (0, sysnum):
+            raise RuntimeError("That's a system disk. Refusing to wipe it.")
+        if str(d.get("Bus")) not in ("USB", "SD", "MMC", "7", "12", "13"):
+            raise RuntimeError(f"That disk is connected by '{d.get('Bus')}', not a card reader. Refusing to wipe it.")
+        if int(d.get("Size") or 0) > 2.2e12:
+            raise RuntimeError("That disk is bigger than any SD card. Refusing to wipe it.")
+        return {"dev": rf"\\.\PhysicalDrive{d['Number']}", "disk_num": int(d["Number"]), "size": int(d["Size"]),
+                "name": d.get("FriendlyName") or "card reader"}
+    if not dev:
+        info = card_info(path) if path else {}
+        if not info.get("device"):
+            raise RuntimeError("Couldn't find the device for that card.")
+        dev = "/dev/" + _disk_of(os.path.realpath(info["device"]))
+    disk = os.path.basename(dev)
+    protected = {root_disk()}
+    for mp in (HOME, "/boot", "/boot/firmware", "/home"):
+        try:
+            with open("/proc/mounts") as f:
+                for line in f:
+                    p = line.split()
+                    if len(p) > 1 and p[1] == mp:
+                        protected.add(_disk_of(os.path.realpath(p[0])))
+        except Exception:
+            pass
+    if disk in protected:
+        raise RuntimeError(f"{dev} holds the running system. Refusing to wipe it.")
+    removable = _read(f"/sys/block/{disk}/removable", "0") == "1" or disk.startswith("mmcblk")
+    if not removable:
+        raise RuntimeError(f"{dev} isn't a removable card. Refusing to wipe it.")
+    size = int(_read(f"/sys/block/{disk}/size", "0") or 0) * 512
+    if not size or size > 2.2e12:
+        raise RuntimeError(f"{dev} has an unexpected size. Refusing to wipe it.")
+    name = " ".join(x for x in (_read(f"/sys/block/{disk}/device/vendor"), _read(f"/sys/block/{disk}/device/model"),
+                                _read(f"/sys/block/{disk}/device/name")) if x) or "SD card"
+    return {"dev": dev, "size": size, "name": name}
+
+
+def raw_test_main(dev, progress, passes=1, fmt=True, size=0, disk_num=None):
+    """The admin helper. Streams JSON lines (same messages as the normal test) into the progress file."""
+    out = open(progress, "a", buffering=1, encoding="utf-8")
+    t0 = time.time()
+
+    def emit(**kw):
+        out.write(json.dumps(kw, default=str) + "\n")
+    stopf = progress + ".stop"
+    stopped = lambda: os.path.exists(stopf)
+    try:
+        emit(type="note", msg="Preparing the card…")
+        if IS_WIN:
+            d = _ps_json(f"Get-Disk -Number {disk_num} | Select-Object IsBoot,IsSystem,Size | ConvertTo-Json")
+            if not d or d.get("IsBoot") or d.get("IsSystem"):
+                raise RuntimeError("Safety check failed: that's a system disk.")
+            scr = os.path.join(os.path.dirname(progress), "sdv_clean.txt")
+            with open(scr, "w") as f:
+                f.write(f"select disk {disk_num}\nclean\nrescan\n")
+            subprocess.run(["diskpart", "/s", scr], capture_output=True, timeout=180, creationflags=0x08000000)
+            size = size or int(d.get("Size") or 0)
+        else:
+            tgt = destructive_target(dev=dev)                      # re-check as admin
+            size = tgt["size"]
+            try:
+                for p in sorted(os.listdir(f"/sys/block/{os.path.basename(dev)}")):
+                    if p.startswith(os.path.basename(dev)):
+                        subprocess.run(["umount", "/dev/" + p], capture_output=True)
+            except OSError:
+                pass
+        total = size // CHUNK
+        if total < 16:
+            raise RuntimeError("The card looks too small to test.")
+        f = RawFile(dev, "rw")
+        plan = total * CHUNK
+        overall_total, done = plan * 2 * passes, 0
+        emit(type="plan", plan=plan, fs_total=size, fs_free=size, passes=passes)
+        res = {"fs_total": size, "fs_free_start": size, "planned": plan, "passes_planned": passes, "passes_done": 0,
+               "bad_chunks": 0, "bit_errors": 0, "alias": 0, "stale": 0, "blank": 0, "unreadable": 0, "corrupt": 0,
+               "first_bad": None, "bad_ranges": [], "verified_bytes": 0, "stopped": False, "direct_io": f.direct,
+               "fake": False, "pass_stats": [], "write_errors": 0, "untested_tail": (size - plan) % 512}
+        ww, rw = [], []
+        wb = wt = rb = rt = 0.0
+        wsam = rsam = None
+        for pss in range(passes):
+            session = random.getrandbits(40) | 1
+            label = f"pass {pss + 1}/{passes}"
+            emit(type="pass", n=pss + 1, passes=passes)
+            # ---- write every chunk of the card
+            f.seek(0); win_b = 0; win_t = 0.0; wall = time.perf_counter(); samples = []
+            for idx in range(total):
+                if stopped():
+                    break
+                data = chunk_data(session, idx)
+                t = time.perf_counter()
+                try:
+                    f.write(data)
+                except OSError:
+                    res["write_errors"] += 1
+                    try:
+                        f.seek((idx + 1) * CHUNK)
+                    except OSError:
+                        pass
+                dt = time.perf_counter() - t
+                wt += dt; win_t += dt; win_b += CHUNK; wb += CHUNK; done += CHUNK
+                now = time.perf_counter()
+                if now - wall >= 0.5 and win_t > 0:
+                    sp = win_b / win_t / 1e6; ww.append(sp); samples.append(((idx + 1) * CHUNK, round(sp, 2)))
+                    emit(type="progress", phase=f"Wiping & writing ({label})", kind="w", pos=(idx + 1) * CHUNK, plan=plan,
+                         speed=sp, done=done, total=overall_total, errors=0)
+                    win_b, win_t, wall = 0, 0.0, now
+            tail = (size - total * CHUNK) // 512 * 512
+            if tail and not stopped():                      # the last partial MiB, so every bit gets tested
+                try:
+                    f.seek(total * CHUNK); f.write(chunk_data(session, total)[:tail]); wb += tail; done += tail
+                except OSError:
+                    res["write_errors"] += 1
+            t = time.perf_counter(); f.sync(); wt += time.perf_counter() - t
+            if stopped():
+                res["stopped"] = True
+                break
+            # ---- read every chunk back
+            f.seek(0); win_b = 0; win_t = 0.0; wall = time.perf_counter(); rsamples = []
+            good = bad = 0; cur = None; first_bad = None
+            for idx in range(total):
+                if stopped():
+                    break
+                t = time.perf_counter()
+                try:
+                    data = f.read(CHUNK)
+                except OSError:
+                    data = None
+                    try:
+                        f.seek((idx + 1) * CHUNK)
+                    except OSError:
+                        pass
+                dt = time.perf_counter() - t
+                rt += dt; win_t += dt; win_b += CHUNK; rb += CHUNK; done += CHUNK
+                c = classify_chunk(data, chunk_data(session, idx), session, idx)
+                if c is None:
+                    good += 1
+                else:
+                    kind, bits = c
+                    bad += 1; res[kind] += 1; res["bit_errors"] += bits
+                    first_bad = idx * CHUNK if first_bad is None else first_bad
+                    if cur and cur[2] == kind and cur[1] == idx:
+                        cur[1] = idx + 1
+                    else:
+                        if cur and len(res["bad_ranges"]) < 300:
+                            res["bad_ranges"].append(list(cur))
+                        cur = [idx, idx + 1, kind]
+                    if bad <= 2000 or bad % 64 == 0:
+                        emit(type="bad", pos=idx * CHUNK, kind=kind)
+                now = time.perf_counter()
+                if now - wall >= 0.5 and win_t > 0:
+                    sp = win_b / win_t / 1e6; rw.append(sp); rsamples.append(((idx + 1) * CHUNK, round(sp, 2)))
+                    emit(type="progress", phase=f"Checking every bit ({label})", kind="r", pos=(idx + 1) * CHUNK, plan=plan,
+                         speed=sp, done=done, total=overall_total, errors=bad)
+                    win_b, win_t, wall = 0, 0.0, now
+            if tail and not stopped():
+                try:
+                    f.seek(total * CHUNK); got = bytes(f.read(tail))
+                except OSError:
+                    got = b""
+                if got == chunk_data(session, total)[:tail]:
+                    res["tail_ok"] = True
+                else:
+                    bad += 1; res["corrupt"] += 1; res["bit_errors"] += bit_errors(got.ljust(tail, b"\0"), chunk_data(session, total)[:tail])
+                    if cur is None or len(res["bad_ranges"]) < 300:
+                        res["bad_ranges"].append([total, total + 1, "corrupt"])
+                rb += tail; done += tail
+            if cur and len(res["bad_ranges"]) < 300:
+                res["bad_ranges"].append(list(cur))
+            if wsam is None:
+                wsam, rsam = samples, rsamples
+            res["bad_chunks"] += bad
+            vb = good * CHUNK + (tail if res.get("tail_ok") else 0)
+            res["verified_bytes"] = vb if pss == 0 else min(res["verified_bytes"], vb)
+            if first_bad is not None and (res["first_bad"] is None or first_bad < res["first_bad"]):
+                res["first_bad"] = first_bad
+            res["pass_stats"].append({"pass": pss + 1, "write_avg": total * CHUNK / max(wt, 1e-9) / 1e6,
+                                      "read_avg": total * CHUNK / max(rt, 1e-9) / 1e6, "bad": bad})
+            if stopped():
+                res["stopped"] = True
+                break
+            res["passes_done"] = pss + 1
+            if bad:
+                tail_bad = first_bad is not None and bad >= (total - first_bad // CHUNK) * 0.98 and total - first_bad // CHUNK > 8
+                if res["alias"] > 0 or tail_bad:
+                    res["fake"] = True
+                    res["real_capacity"] = good * CHUNK if res["alias"] > 0 else first_bad
+                break
+        # ---- 4K random speed (A1/A2) on the first 256 MB, before formatting
+        res["iops"] = None
+        if not res["stopped"]:
+            try:
+                emit(type="progress", phase="4K random test (A1/A2)", kind="i", pos=0, plan=1, speed=0, done=done,
+                     total=overall_total, errors=res["bad_chunks"])
+                region = min(total * CHUNK, 256 * MiB) // 4096
+                rnd = random.Random(7); buf = os.urandom(4096); io = {}
+                for mode in ("read", "write"):
+                    n, end = 0, time.perf_counter() + 6
+                    while time.perf_counter() < end:
+                        off = rnd.randrange(region) * 4096
+                        f.pread(off, 4096) if mode == "read" else f.pwrite(off, buf)
+                        n += 1
+                    io[mode] = n / 6
+                f.sync()
+                io["direct"] = f.direct; io["rating"] = app_rating(io["read"], io["write"])
+                res["iops"] = io
+            except Exception:
+                pass
+        f.close()
+
+        def stats(w, b, t):
+            sp = sorted(x for x in w if x > 0)
+            if not sp:
+                return {"avg": 0, "min": 0, "max": 0, "sustained": 0}
+            avg = b / t / 1e6 if t else 0
+            return {"avg": avg, "min": min(sp[0], avg), "max": sp[-1],
+                    "sustained": sp[max(0, int(len(sp) * 0.05) - 1)] if len(sp) > 20 else sp[0]}
+        res.update(write=stats(ww, wb, wt), read=stats(rw, rb, rt), write_samples=wsam or [], read_samples=rsam or [],
+                   written_bytes=total * CHUNK + (size - total * CHUNK) // 512 * 512, duration=time.time() - t0, mode="full",
+                   source="raw", coverage=round((total * CHUNK + (size - total * CHUNK) // 512 * 512) / size, 4),
+                   test_id=uuid.uuid4().hex)
+        res["full_test"] = bool(not res["stopped"] and res["passes_done"] >= 1 and res["coverage"] >= 0.95)
+        # ---- make the card usable again
+        if fmt:
+            emit(type="note", msg="Formatting the card so it's usable again…")
+            if IS_WIN:
+                with open(scr, "w") as fsc:
+                    fsc.write(f"select disk {disk_num}\nclean\ncreate partition primary\nformat fs=exfat quick label=SDTEST\nassign\n")
+                subprocess.run(["diskpart", "/s", scr], capture_output=True, timeout=600, creationflags=0x08000000)
+            else:
+                pn = dev + ("p1" if os.path.basename(dev)[-1].isdigit() else "1")
+                mk = (["mkfs.exfat", "-L", "SDTEST", pn] if shutil.which("mkfs.exfat") else ["mkfs.vfat", "-F", "32", "-n", "SDTEST", pn])
+                subprocess.run(["parted", "-s", dev, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"], capture_output=True)
+                subprocess.run(["partprobe", dev], capture_output=True); subprocess.run(["udevadm", "settle"], capture_output=True)
+                time.sleep(1)
+                subprocess.run(mk, capture_output=True)
+        emit(type="done", result=res)
+    except Exception as e:
+        emit(type="error", msg=str(e), tb=traceback.format_exc())
+    finally:
+        out.close()
+
+
+class RawJob:
+    """Looks like a TestEngine to the GUI, but the work happens in the admin helper."""
+    def __init__(self, progress):
+        self.progress, self.done, self.proc = progress, False, None
+
+    def is_alive(self):
+        return not self.done
+
+    def stop(self):
+        try:
+            open(self.progress + ".stop", "w").close()
+        except Exception:
+            pass
+
+    def join(self, timeout=None):
+        end = time.time() + (timeout or 0)
+        while not self.done and time.time() < end:
+            time.sleep(0.2)
+
+
+# --------------------------------------------------------------------------
 # Phone bridge: scan a QR code, take a photo of the label with your phone
 # --------------------------------------------------------------------------
 PHONE_PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1728,6 +2155,7 @@ def build_share(row, res):
         "full_test": bool(res.get("full_test")), "mode": res.get("mode", ""),
         "card_uid": hashlib.sha256(("flashstd:" + r["card_uid"]).encode()).hexdigest()[:16] if r.get("card_uid") else "",
         "uid_source": r.get("uid_source") or "",
+        "source": res.get("source") or "",
     }
     p["check"] = share_check(p)
     return p
@@ -1806,6 +2234,10 @@ class App(tk.Tk if tk else object):
         nb.add(self.tab_cat, text="  Card catalog  ")
         self._build_test()
         self._build_catalog()
+        if not IS_WIN and is_pi():
+            self.tab_pi = ttk.Frame(nb, style="Bg.TFrame")
+            nb.add(self.tab_pi, text="  🍓 Pi SD slot  ")
+            self._build_pi()
         self.refresh_drives()
         self.refresh_catalog()
         self.update_art()
@@ -1931,6 +2363,10 @@ class App(tk.Tk if tk else object):
         self.do_clean = tk.BooleanVar(value=True)
         ttk.Checkbutton(f3, text="4K random test (A1/A2 rating)", variable=self.do_iops).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Checkbutton(f3, text="Delete test files when done", variable=self.do_clean).grid(row=4, column=0, columnspan=3, sticky="w")
+        self.do_destroy = tk.BooleanVar(value=False)
+        tk.Checkbutton(f3, text="⚠ Destructive full-card test: WIPES the card, tests every bit of it", variable=self.do_destroy,
+                       bg=PANEL, fg="#ff8a8a", selectcolor="#0d1220", activebackground=PANEL, activeforeground="#ffaaaa",
+                       command=self._destroy_toggled).grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.settings = load_settings()
         self.auto_share = tk.BooleanVar(value=self.settings.get("auto_share", True))
         ttk.Checkbutton(f3, text="☁ Sync full-test results with the public database",
@@ -1941,8 +2377,9 @@ class App(tk.Tk if tk else object):
         self.start_btn.pack(side="left")
         self.stop_btn = ttk.Button(bt, text="■  Stop", style="Stop.TButton", command=self.stop, state="disabled")
         self.stop_btn.pack(side="left", padx=8)
-        ttk.Label(left, text="Your files on the card are not touched.\nOnly free space is used for test files.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+        self.safe_note = ttk.Label(left, text="Your files on the card are not touched.\nOnly free space is used for test files.",
+                                   style="Muted.TLabel")
+        self.safe_note.pack(anchor="w", pady=(8, 0))
 
 
         # right: live view
@@ -2319,6 +2756,237 @@ class App(tk.Tk if tk else object):
         cv2.imwrite(p, frame)
         self._add_photo_path(p)
 
+    # ----------------------------------------------------------- Pi SD slot tab
+    def _build_pi(self):
+        t = self.tab_pi
+        t.columnconfigure(0, weight=1)
+        box = ttk.Frame(t, style="Panel.TFrame", padding=16); box.grid(row=0, column=0, sticky="nsew"); t.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+        tk.Label(box, text=f"🍓 {pi_model() or 'Raspberry Pi'}", bg=PANEL, fg=FG, font=("TkDefaultFont", 15, "bold"),
+                 anchor="w").grid(row=0, column=0, sticky="we")
+        self.pi_boot = tk.Label(box, text="", bg=PANEL, fg=MUTED, anchor="w", justify="left", font=("TkDefaultFont", 11))
+        self.pi_boot.grid(row=1, column=0, sticky="we", pady=(2, 10))
+        # --- wizard (shown when the Pi runs from the SD card)
+        self.pi_wiz = tk.Frame(box, bg="#1a2440", padx=16, pady=14, highlightbackground="#3b5d99", highlightthickness=1)
+        tk.Label(self.pi_wiz, text="Free up the SD slot so you can test cards in it", bg="#1a2440", fg=FG,
+                 font=("TkDefaultFont", 13, "bold"), anchor="w").pack(fill="x")
+        tk.Label(self.pi_wiz, justify="left", anchor="w", bg="#1a2440", fg="#c9d6ea", font=("TkDefaultFont", 11), text=(
+            "Right now this Pi runs from its SD card, so the slot is busy. Move the system to a USB drive (stick or SSD) once:\n\n"
+            "  1.  Plug in a USB drive at least as big as what's used on your SD card. It will be erased.\n"
+            "  2.  Press 'Copy this Pi to USB'. In SD Card Copier, copy FROM the SD card TO the USB drive.\n"
+            "  3.  Press 'Boot from USB first' so the Pi always starts from the USB drive.\n"
+            "  4.  Shut down, take the SD card out, and power on. The Pi now runs from USB.\n"
+            "  5.  Open this tab again. The SD slot is now a test slot, and each card's chip serial can be read.\n\n"
+            "Pi 4, Pi 400, Pi 5 and Pi 500 can all boot from USB.")).pack(fill="x", pady=(6, 10))
+        row = tk.Frame(self.pi_wiz, bg="#1a2440"); row.pack(fill="x")
+        ttk.Button(row, text="💾 Copy this Pi to USB (SD Card Copier)", style="Go.TButton", command=self.pi_clone).pack(side="left")
+        ttk.Button(row, text="⚙ Boot from USB first", command=self.pi_boot_usb).pack(side="left", padx=8)
+        ttk.Button(row, text="⏻ Shut down", command=self.pi_shutdown).pack(side="left")
+        # --- slot panel (shown when the slot is free)
+        self.pi_slot = tk.Frame(box, bg=PANEL)
+        self.pi_big = tk.Label(self.pi_slot, text="", bg="#0d1220", fg=FG, font=("TkDefaultFont", 17, "bold"), pady=18, padx=16, anchor="w", justify="left")
+        self.pi_big.pack(fill="x")
+        self.pi_info = tk.Label(self.pi_slot, text="", bg=PANEL, fg="#c9d6ea", font=("TkDefaultFont", 11), anchor="w", justify="left")
+        self.pi_info.pack(fill="x", pady=8)
+        br = tk.Frame(self.pi_slot, bg=PANEL); br.pack(fill="x", pady=(4, 8))
+        self.pi_use = ttk.Button(br, text="▶ Use this card for the test", style="Go.TButton", command=lambda: self.pi_use_card(start=False))
+        self.pi_use.pack(side="left")
+        self.pi_fmt = ttk.Button(br, text="🧹 Format for testing (erases card)", command=self.pi_format)
+        self.pi_fmt.pack(side="left", padx=8)
+        self.pi_ej = ttk.Button(br, text="⏏ Eject", command=self.pi_eject)
+        self.pi_ej.pack(side="left")
+        self.pi_wipe = ttk.Button(br, text="🧨 Wipe & test every bit", style="Stop.TButton",
+                                  command=lambda: self.start_destructive(dev=self._pi_state.get("dev")))
+        self.pi_wipe.pack(side="left", padx=8)
+        self.pi_auto = tk.BooleanVar(value=False)
+        ttk.Checkbutton(self.pi_slot, text="Batch mode: auto-start a FULL test whenever a card is inserted (then swap in the next card)",
+                        variable=self.pi_auto).pack(anchor="w", pady=(4, 8))
+        tk.Label(self.pi_slot, text="Cards seen this session:", bg=PANEL, fg=MUTED, anchor="w").pack(fill="x")
+        self.pi_log = tk.Text(self.pi_slot, height=9, bg="#0d1220", fg=FG, relief="flat", padx=8, pady=6)
+        self.pi_log.pack(fill="both", expand=True)
+        self._pi_sig = None
+        self._pi_state = {}
+        self.after(800, self.pi_poll)
+
+    def pi_poll(self):
+        try:
+            st = sd_slot_state()
+        except Exception as e:
+            st = {"present": False, "busy": False, "root": "?", "err": str(e)}
+        self._pi_state = st
+        sig = json.dumps({k: st.get(k) for k in ("busy", "present", "sd_cid", "size", "parts")}, sort_keys=True, default=str)
+        if sig != self._pi_sig:
+            prev = self._pi_sig
+            self._pi_sig = sig
+            self.pi_render(st, newly_inserted=bool(prev) and st.get("present") and '"present": true' not in (prev or ""))
+        self.after(1500, self.pi_poll)
+
+    def pi_render(self, st, newly_inserted=False):
+        root = st.get("root") or "?"
+        where = "the SD card" if root.startswith("mmcblk") else "an NVMe SSD" if root.startswith("nvme") else f"a USB drive ({root})"
+        if st.get("busy"):
+            self.pi_boot.configure(text=f"Running from: {where}  ⚠  The SD slot holds the system, so it can't be used for testing.", fg=ORANGE)
+            self.pi_slot.grid_forget(); self.pi_wiz.grid(row=2, column=0, sticky="we")
+            return
+        self.pi_boot.configure(text=f"Running from: {where}  ✔  The SD slot is free to use as a test slot.", fg=GREEN)
+        self.pi_wiz.grid_forget(); self.pi_slot.grid(row=2, column=0, sticky="nsew")
+        if not st.get("present"):
+            self.pi_big.configure(text="⬇  Insert an SD card into the Pi's slot", fg=ACC)
+            self.pi_info.configure(text="The card is detected automatically. Its chip serial, maker and manufacture date are read straight from the card.")
+            for b in (self.pi_use, self.pi_fmt, self.pi_ej, self.pi_wipe):
+                b.state(["disabled"])
+            return
+        part = slot_test_partition(st)
+        name = st.get("sd_name") or "SD card"
+        self.pi_big.configure(text=f"💾  {st.get('manufacturer', '?')}  '{name}'  ·  {human(st['size'])}  (label size about {std_size_gb(st['size'])} GB)", fg=FG)
+        lines = [f"Chip serial: {st.get('sd_serial') or '?'}    Made: {st.get('sd_date') or '?'}    OEM: {st.get('sd_oemid') or '?'}    "
+                 f"Rev: hw {st.get('sd_hwrev') or '?'} / fw {st.get('sd_fwrev') or '?'}",
+                 f"CID: {st.get('sd_cid') or 'not readable'}"]
+        if "Unknown" in st.get("manufacturer", ""):
+            lines.append("⚠ Unknown chip maker. That's common on no-name and counterfeit cards.")
+        if st.get("parts"):
+            lines.append("Partitions: " + ",  ".join(f"{os.path.basename(p['dev'])} {p['fs'] or 'no file system'} {human(p['size'])}"
+                                                     + (f" → {p['mount']}" if p["mount"] else "") for p in st["parts"]))
+        else:
+            lines.append("No partitions. Use 'Format for testing' to prepare it.")
+        if not part:
+            lines.append("No usable file system on this card. 'Format for testing' will prepare it (erases the card).")
+        self.pi_info.configure(text="\n".join(lines))
+        self.pi_use.state(["!disabled"] if part else ["disabled"])
+        for b in (self.pi_fmt, self.pi_ej, self.pi_wipe):
+            b.state(["!disabled"])
+        if newly_inserted:
+            self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  inserted  {st.get('manufacturer', '?')} '{name}' "
+                                      f"{human(st['size'])}  serial {st.get('sd_serial', '?')}\n")
+            self.pi_log.see("end")
+            self.bell()
+            if self.pi_auto.get() and part and not (self.engine and self.engine.is_alive()):
+                self.after(1500, lambda: self.pi_use_card(start=True))
+
+    def pi_use_card(self, start=False):
+        st = sd_slot_state()
+        if st.get("busy") or not st.get("present") or st.get("is_root"):
+            messagebox.showerror(APP, "That SD card is the one the Pi is running from. It can't be tested.")
+            return
+        part = slot_test_partition(st)
+        if not part:
+            messagebox.showinfo(APP, "This card has no usable file system. Use 'Format for testing' first.")
+            return
+        mnt = part["mount"]
+        if not mnt:
+            code, out = run_cmd(["udisksctl", "mount", "-b", part["dev"]], timeout=30)
+            m = re.search(r" at (/\S.*?)\.?$", out.strip())
+            mnt = m.group(1).strip() if (code == 0 and m) else ""
+            if not mnt:
+                messagebox.showerror(APP, f"Couldn't open the card:\n{out}")
+                return
+        if not os.access(mnt, os.W_OK):
+            messagebox.showinfo(APP, f"The card is open at {mnt}, but this user can't write to it "
+                                     "(common with Linux-formatted cards). Use 'Format for testing' to prepare it.")
+            return
+        self.refresh_drives()
+        vals = list(self.drive_cb["values"])
+        match = next((d for d, p in self.drives if p == mnt), None)
+        if not match:
+            vals.append(mnt); self.drive_cb["values"] = vals; match = mnt
+        self.drive_var.set(match)
+        for k in ("nickname", "brand", "model", "notes"):
+            if k in ("nickname", "model", "notes"):
+                self.v[k].set("")
+        self.v["brand"].set(""); self.v["labeled_gb"].set(""); self.v["claimed_class"].set("Unknown")
+        self.v["claimed_app"].set(APP_OPTIONS[0]); self.photos = []; self.photo_src = None; self._color_user = False
+        self.on_drive()
+        self.nb.select(self.tab_test)
+        self.scan(auto=True)
+        self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  ready for testing at {mnt}\n"); self.pi_log.see("end")
+        if start:
+            self.after(4000, self._pi_autostart)
+
+    def _pi_autostart(self):
+        if getattr(self, "_scanning", False):
+            self.after(1000, self._pi_autostart); return
+        self.mode.set("full")
+        self.start()
+
+    def pi_format(self):
+        st = sd_slot_state()
+        if st.get("busy") or not st.get("present") or st.get("is_root") or not st.get("dev", "").startswith("/dev/mmcblk"):
+            messagebox.showerror(APP, "No test card in the slot (or it's the system card). Nothing was changed.")
+            return
+        w = tk.Toplevel(self); w.title("Format for testing"); w.configure(bg=PANEL); w.grab_set()
+        tk.Label(w, bg=PANEL, fg=FG, justify="left", font=("TkDefaultFont", 11), text=(
+            f"This ERASES EVERYTHING on the card in the SD slot:\n\n   {st.get('manufacturer', '?')} '{st.get('sd_name', '')}'  "
+            f"{human(st['size'])}  ({st['dev']})\n\nIt makes one FAT32 partition named SDTEST, ready for testing.\n\n"
+            "Type ERASE to confirm:")).pack(padx=20, pady=(16, 6), anchor="w")
+        e = ttk.Entry(w, width=20); e.pack(padx=20, anchor="w"); e.focus()
+
+        def go():
+            if e.get().strip() != "ERASE":
+                messagebox.showinfo(APP, "Type ERASE (in capitals) to confirm.", parent=w); return
+            w.destroy()
+            self.pi_format_run(st)
+        r = tk.Frame(w, bg=PANEL); r.pack(padx=20, pady=16, anchor="e")
+        ttk.Button(r, text="Cancel", command=w.destroy).pack(side="right")
+        ttk.Button(r, text="Erase and format", style="Stop.TButton", command=go).pack(side="right", padx=8)
+
+    def pi_format_run(self, st):
+        dev = st["dev"]
+        disk = os.path.basename(dev)
+        script = (f"set -e; if findmnt -n -o SOURCE / | grep -q '{disk}'; then echo 'refusing: system disk'; exit 9; fi; "
+                  f"for p in {dev}p*; do umount \"$p\" 2>/dev/null || true; done; "
+                  f"parted -s {dev} mklabel msdos mkpart primary fat32 1MiB 100%; partprobe {dev} || true; udevadm settle || true; "
+                  f"sleep 1; mkfs.vfat -F 32 -n SDTEST {dev}p1")
+        self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  formatting {dev}… (enter your password if asked)\n"); self.pi_log.see("end")
+
+        def work():
+            code, out = run_cmd(["pkexec", "sh", "-c", script], timeout=600)
+            self.q.put({"type": "pi_fmt", "code": code, "out": out})
+        threading.Thread(target=work, daemon=True).start()
+
+    def pi_eject(self):
+        st = sd_slot_state()
+        msgs = []
+        for p in st.get("parts", []):
+            if p["mount"]:
+                code, out = run_cmd(["udisksctl", "unmount", "-b", p["dev"]], timeout=30)
+                if code:
+                    msgs.append(out)
+        if msgs:
+            messagebox.showerror(APP, "Couldn't close the card:\n" + "\n".join(msgs))
+        else:
+            self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  ejected - you can take the card out\n"); self.pi_log.see("end")
+            messagebox.showinfo(APP, "Safe to remove the card now.")
+
+    def pi_clone(self):
+        for cmd in (["piclone"], ["sudo", "-n", "piclone"]):
+            if shutil.which(cmd[0]):
+                try:
+                    subprocess.Popen(cmd); return
+                except Exception:
+                    pass
+        if messagebox.askyesno(APP, "SD Card Copier isn't installed. Install it now?\n\n(runs: sudo apt install piclone)"):
+            code, out = run_cmd(["pkexec", "apt-get", "install", "-y", "piclone"], timeout=900)
+            if code == 0 and shutil.which("piclone"):
+                subprocess.Popen(["piclone"])
+            else:
+                messagebox.showerror(APP, f"Couldn't install it:\n{out[-400:]}\n\nYou can also use Raspberry Pi Imager to put a fresh "
+                                          "system on the USB drive.")
+
+    def pi_boot_usb(self):
+        if not messagebox.askyesno(APP, "Set this Pi to start from USB first (and from the SD card only if no USB system is found)?\n\n"
+                                        "This changes the Pi's boot order setting (runs: raspi-config nonint do_boot_order B2)."):
+            return
+        code, out = run_cmd(["pkexec", "raspi-config", "nonint", "do_boot_order", "B2"], timeout=120)
+        if code == 0:
+            messagebox.showinfo(APP, "Done. The Pi will start from USB first. It takes effect after a reboot.")
+        else:
+            messagebox.showerror(APP, f"Couldn't change the boot order:\n{out[-400:]}\n\nYou can do it yourself: "
+                                      "sudo raspi-config → Advanced Options → Boot Order → NVMe/USB Boot.")
+
+    def pi_shutdown(self):
+        if messagebox.askyesno(APP, "Shut down the Pi now? Then take out the SD card and power it back on."):
+            run_cmd(["systemctl", "poweroff"], timeout=10)
+
     # ----------------------------------------------------------- phone
     def phone_photo(self):
         try:
@@ -2478,6 +3146,8 @@ class App(tk.Tk if tk else object):
 
     # ----------------------------------------------------------- run
     def start(self):
+        if self.do_destroy.get():
+            return self.start_destructive(path=self.target_path())
         p = self.target_path()
         if not p or not os.path.isdir(p):
             messagebox.showerror(APP, "Pick the SD card first.")
@@ -2520,6 +3190,137 @@ class App(tk.Tk if tk else object):
             self.engine.stop()
             self.phase_lbl.configure(text="Stopping…")
 
+    # ----------------------------------------------------------- destructive test
+    def _destroy_toggled(self):
+        self.safe_note.configure(text=("⚠ Destructive mode: the whole card will be WIPED.\nYou'll be asked to type ERASE first."
+                                       if self.do_destroy.get() else
+                                       "Your files on the card are not touched.\nOnly free space is used for test files."),
+                                 foreground=RED if self.do_destroy.get() else MUTED)
+        if self.do_destroy.get():
+            messagebox.showwarning(APP, "Destructive full-card test\n\n"
+                                        "• EVERYTHING on the card is erased, including its partitions.\n"
+                                        "• Every bit of the whole card is written and read back, so this is the most thorough test.\n"
+                                        "• Needs admin rights (password / Windows approval).\n"
+                                        "• Afterwards the card is formatted again (exFAT/FAT32, named SDTEST).\n\n"
+                                        "You'll see the card's details and type ERASE before anything happens.")
+
+    def start_destructive(self, path=None, dev=None):
+        if self.engine and self.engine.is_alive():
+            return
+        try:
+            tgt = destructive_target(path=path, dev=dev)
+        except Exception as e:
+            messagebox.showerror(APP, f"Can't run a destructive test on that:\n\n{e}")
+            return
+        w = tk.Toplevel(self); w.title("Erase and test the whole card"); w.configure(bg=PANEL); w.grab_set()
+        tk.Label(w, bg=PANEL, fg=FG, justify="left", font=("TkDefaultFont", 11), text=(
+            f"⚠ This ERASES EVERYTHING on:\n\n     {tgt['name']}   ·   {human(tgt['size'])}   ({tgt['dev']})\n\n"
+            "Every bit of the whole card is then written and checked. Afterwards it's formatted (SDTEST).\n"
+            "Make sure this is the SD card you want to wipe.\n\nType ERASE to confirm:")).pack(padx=20, pady=(16, 6), anchor="w")
+        e = ttk.Entry(w, width=20); e.pack(padx=20, anchor="w"); e.focus()
+        fmt = tk.BooleanVar(value=True)
+        tk.Checkbutton(w, text="Format the card again when done", variable=fmt, bg=PANEL, fg=FG, selectcolor="#0d1220",
+                       activebackground=PANEL).pack(padx=20, pady=(8, 0), anchor="w")
+
+        def go():
+            if e.get().strip() != "ERASE":
+                messagebox.showinfo(APP, "Type ERASE (in capitals) to confirm.", parent=w); return
+            w.destroy()
+            self._launch_raw(tgt, fmt.get())
+        r = tk.Frame(w, bg=PANEL); r.pack(padx=20, pady=16, anchor="e")
+        ttk.Button(r, text="Cancel", command=w.destroy).pack(side="right")
+        ttk.Button(r, text="Erase and test", style="Stop.TButton", command=go).pack(side="right", padx=8)
+
+    def _launch_raw(self, tgt, fmt):
+        try:
+            passes = max(1, int(self.passes.get()))
+        except ValueError:
+            passes = 1
+        import tempfile
+        prog = os.path.join(tempfile.gettempdir(), f"sdv_raw_{int(time.time())}.jsonl")
+        open(prog, "w").close()
+        try:
+            os.chmod(prog, 0o666)
+        except Exception:
+            pass
+        me = os.path.abspath(__file__)
+        args = ["--raw-test", tgt["dev"], "--progress", prog, "--passes", str(passes), "--size", str(tgt["size"])]
+        if not fmt:
+            args.append("--no-format")
+        if tgt.get("disk_num") is not None:
+            args += ["--win-disk", str(tgt["disk_num"])]
+        job = RawJob(prog)
+        try:
+            if IS_WIN:
+                py = sys.executable.replace("pythonw.exe", "python.exe")
+                params = " ".join(f'"{a}"' for a in [me] + args)
+                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", py, params, os.path.dirname(me), 0)
+                if rc <= 32:
+                    raise RuntimeError("Windows didn't allow admin rights.")
+            else:
+                if not shutil.which("pkexec"):
+                    raise RuntimeError("pkexec isn't installed (sudo apt install policykit-1).")
+                job.proc = subprocess.Popen(["pkexec", sys.executable, me] + args)
+        except Exception as ex:
+            messagebox.showerror(APP, f"Couldn't start the admin helper:\n{ex}")
+            return
+        p = self.target_path() or tgt["dev"]
+        self.run_meta = self.meta()
+        self.run_info = card_info(p) if p and os.path.isdir(p) else {}
+        self.run_info.update({"device": tgt["dev"]})
+        if not self.run_info.get("sd_cid") and getattr(self, "_pi_state", {}).get("dev") == tgt["dev"]:
+            self.run_info.update({k: v for k, v in self._pi_state.items() if k.startswith("sd_") or k == "manufacturer"})
+        self.run_target = p
+        self.w_pts, self.r_pts, self.bad_pts = [], [], []
+        self.errors = 0
+        self.t_start = time.time()
+        self.result_txt.delete("1.0", "end")
+        self.result_txt.insert("end", f"🧨 Destructive test of {tgt['name']} ({human(tgt['size'])})\n", "big")
+        self.result_txt.insert("end", "Approve the admin request (password / Windows prompt) to begin.\n", "muted")
+        self.report_btn.configure(state="disabled")
+        self.start_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self.phase_lbl.configure(text="Waiting for admin approval…")
+        self.engine = job
+        threading.Thread(target=self._tail_raw, args=(job,), daemon=True).start()
+
+    def _tail_raw(self, job):
+        pos, buf, started, t0 = 0, "", False, time.time()
+        while True:
+            try:
+                with open(job.progress, encoding="utf-8") as f:
+                    f.seek(pos); chunk = f.read(); pos = f.tell()
+            except Exception:
+                chunk = ""
+            buf += chunk
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                try:
+                    m = json.loads(line)
+                except Exception:
+                    continue
+                started = True
+                if m.get("type") == "note":
+                    m = {"type": "progress_note", "msg": m.get("msg", "")}
+                self.q.put(m)
+                if m.get("type") in ("done", "error"):
+                    job.done = True
+                    return
+            died = job.proc is not None and job.proc.poll() is not None
+            if (died and not started) or (not started and IS_WIN and time.time() - t0 > 180):
+                job.done = True
+                self.q.put({"type": "error", "msg": "The destructive test didn't start (admin permission not given?)."})
+                return
+            if died and started:
+                time.sleep(1)
+                if job.done:
+                    return
+                if pos == os.path.getsize(job.progress):
+                    job.done = True
+                    self.q.put({"type": "error", "msg": "The admin helper stopped unexpectedly."})
+                    return
+            time.sleep(0.3)
+
     def poll(self):
         try:
             while True:
@@ -2531,7 +3332,9 @@ class App(tk.Tk if tk else object):
 
     def handle(self, m):
         t = m["type"]
-        if t == "scan":
+        if t == "progress_note":
+            self.phase_lbl.configure(text=m["msg"])
+        elif t == "scan":
             self.apply_scan(m["found"], m["lines"])
         elif t == "phone_opened":
             if getattr(self, "phone_status", None):
@@ -2551,6 +3354,15 @@ class App(tk.Tk if tk else object):
             self._update_result(m)
         elif t == "public":
             self._public_result(m)
+        elif t == "pi_fmt":
+            self._pi_sig = None
+            if m["code"] == 0:
+                self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  formatted ✔ - ready\n")
+                self.after(2500, lambda: self.pi_use_card(start=self.pi_auto.get()))
+            else:
+                self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  format failed\n")
+                messagebox.showerror(APP, "Formatting didn't work:\n" + m["out"][-500:])
+            self.pi_log.see("end")
         elif t == "plan":
             self.plan = m["plan"]
             self.result_txt.insert("end", f"Will write and verify {human(m['plan'])} "
@@ -2743,6 +3555,10 @@ class App(tk.Tk if tk else object):
         self._gidx["pic"] = 0
         self.update_art()
         self.clear_draft()
+        if getattr(self, "pi_auto", None) is not None and self.pi_auto.get():
+            self.pi_log.insert("end", f"{datetime.datetime.now():%H:%M}  done: {verdict}. Eject, then insert the next card.\n")
+            self.pi_log.see("end")
+            self.after(500, lambda: self.nb.select(self.tab_pi))
         self.bell()
 
     # ------------------------------------------------------- catalog
@@ -2990,6 +3806,12 @@ def cli_test(path, gb):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--raw-test":
+        a = sys.argv[1:]
+        opt = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+        raw_test_main(a[1], opt("--progress"), passes=int(opt("--passes", 1)), fmt="--no-format" not in a,
+                      size=int(opt("--size", 0)), disk_num=int(opt("--win-disk")) if "--win-disk" in a else None)
+        sys.exit(0)
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         sys.exit(cli_test(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 0.2))
     if tk is None:

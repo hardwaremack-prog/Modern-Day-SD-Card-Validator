@@ -61,6 +61,8 @@ Both installers add a Desktop icon and a menu entry. The Windows installer also 
 | 🆔 **Card ID** | Each card gets an ID automatically: the **chip serial (CID)** when the reader allows it (built-in slots on Linux), otherwise the volume serial. Retests of the same card get linked in your catalog, and the community database can tell when the same card was tested again (only a scrambled form of the serial is shared). |
 | ⟳ **Updates** | The app shows its version, checks GitHub for a newer one, and updates itself with one click. Your catalog and settings are kept. |
 | 🏷 **Label check** | Compares what you measured with Class 10 / U1 / U3 / V30 / V60 / V90 and A1 / A2 (4K random IOPS). |
+| 🧨 **Destructive full-card test** | Optional checkbox. **Wipes the card** and tests **every bit of the whole card**, including where the partitions were, then formats it again. Asks for admin rights and for you to type ERASE, and refuses system disks. |
+| 🍓 **Pi SD slot tab** | On a Raspberry Pi 4/400/5/500: run the Pi from USB and the built-in slot becomes a test slot. The tab walks you through moving to USB, sees each card the moment it's inserted, reads its **chip serial, maker and date**, and has a **batch mode** that tests card after card. |
 | 🔁 **Durability passes** | Run 1–50 write + verify passes to wear-test a card. |
 | 🎓 **Grade A–F** | A plain-English verdict, e.g. *PASS - every bit verified* or *FAKE CARD - real capacity about 58 GB*. |
 | 🗂 **Card catalog** | Every test is saved automatically to your own database with **all its photos** (flip through them with ◀ ▶) plus a drawn picture of the card, a full HTML report, and that card's history. Unfinished card details are autosaved too, and even a test that's stopped or hits an error gets saved. |
