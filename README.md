@@ -56,6 +56,7 @@ Both installers add a Desktop icon and a menu entry. The Windows installer also 
 | ✅ **Bit-by-bit test** | Fills the card's free space with unique data, then reads every bit back and compares it. Your own files are never touched. |
 | 🕵️ **Fake card detection** | Every block carries its own address. If a card loses data or loops back to the start, you see the **real** capacity. |
 | 🚀 **Real speeds** | Average, sustained, min and max write/read, with the computer's cache bypassed, plus a live graph across the whole card. |
+| 🔍 **Scan card** | One click fills in the details. It reads the card's size, the reader, the chip ID (on built-in slots) and what the card is used for, reads the **label from a photo or webcam** (brand, line, size, V30/U3/A2 marks, color), and shows what the community found for that card. |
 | 🏷 **Label check** | Compares what you measured with Class 10 / U1 / U3 / V30 / V60 / V90 and A1 / A2 (4K random IOPS). |
 | 🔁 **Durability passes** | Run 1–50 write + verify passes to wear-test a card. |
 | 🎓 **Grade A–F** | A plain-English verdict, e.g. *PASS - every bit verified* or *FAKE CARD - real capacity about 58 GB*. |

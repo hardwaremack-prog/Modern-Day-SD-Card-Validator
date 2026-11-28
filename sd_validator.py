@@ -12,7 +12,7 @@ Pillow (pip install pillow) is used for the card pictures.
 Non-destructive: only writes test files into free space, your files stay.
 """
 import os, sys, time, json, struct, random, threading, queue, sqlite3, shutil, platform
-import math, base64, csv, html, errno, mmap, webbrowser, datetime, subprocess, traceback, hashlib, uuid, urllib.parse
+import math, re, base64, csv, html, errno, mmap, webbrowser, datetime, subprocess, traceback, hashlib, uuid, urllib.parse
 
 try:
     import tkinter as tk
@@ -21,10 +21,14 @@ except Exception:  # engine/selftest still work without Tk
     tk = None
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ImageTk, ImageOps
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
     HAVE_PIL = True
 except Exception:
     HAVE_PIL = False
+try:
+    from PIL import ImageTk
+except Exception:
+    ImageTk = None
 
 APP = "Modern Day SD Card Validator"
 VERSION = "1.1"
@@ -1163,6 +1167,315 @@ queuing, so most USB readers can only show A1-level results. Your own files on t
         f.write(doc)
 
 # --------------------------------------------------------------------------
+# Scan: figure out as much as possible about a card
+# --------------------------------------------------------------------------
+STD_SIZES = (1, 2, 4, 8, 16, 32, 64, 128, 200, 256, 400, 512, 1000, 1500, 2000)
+LABEL_BRANDS = [
+    ("SanDisk", ("sandisk", "san disk")), ("Samsung", ("samsung",)), ("Lexar", ("lexar",)), ("Kingston", ("kingston",)),
+    ("PNY", ("pny",)), ("Transcend", ("transcend",)), ("Sony", ("sony",)), ("Kioxia", ("kioxia",)), ("Toshiba", ("toshiba",)),
+    ("Silicon Power", ("silicon power", "silicon-power", "siliconpower")), ("Patriot", ("patriot",)), ("Gigastone", ("gigastone",)),
+    ("Integral", ("integral",)), ("Verbatim", ("verbatim",)), ("Netac", ("netac",)), ("TeamGroup", ("teamgroup", "team group")),
+    ("ADATA", ("adata",)), ("Delkin", ("delkin",)), ("ProGrade", ("prograde",)), ("Angelbird", ("angelbird",)),
+    ("Western Digital", ("western digital", "wd purple")), ("Nextorage", ("nextorage",)), ("OWC", ("owc",)), ("Kodak", ("kodak",)),
+    ("Lenovo", ("lenovo",)), ("Xiaomi", ("xiaomi",)), ("Amazon Basics", ("amazon basics", "amazonbasics")),
+    ("Micro Center", ("micro center", "microcenter")), ("Inland", ("inland",)), ("Strontium", ("strontium",)),
+    ("Emtec", ("emtec",)), ("Hiksemi", ("hiksemi",)), ("Hikvision", ("hikvision",)), ("Panasonic", ("panasonic",)),
+    ("Sabrent", ("sabrent",)), ("Vansuny", ("vansuny",)), ("Gigabyte", ("gigabyte",)),
+]
+LABEL_MODELS = ["Extreme PRO", "Extreme Plus", "Extreme", "Ultra Plus", "Ultra", "High Endurance", "Max Endurance",
+                "PRO Endurance", "PRO Plus", "EVO Plus", "EVO Select", "Canvas Select Plus", "Canvas Go! Plus",
+                "Canvas React Plus", "Canvas Select", "Industrial", "PLAY", "Professional", "SILVER", "GOLD",
+                "Pro Elite", "Elite", "EXCEED", "Purple", "Endurance", "Nintendo Switch", "Gaming", "Ultimate",
+                "Premier Pro", "High Performance"]
+BRAND_COLORS = {"sandisk": "#c4122f", "samsung": "#1b5fa8", "lexar": "#222222", "kingston": "#d0d0d0", "pny": "#1d1d1d",
+                "transcend": "#c8102e", "sony": "#111111", "kioxia": "#ffffff", "silicon power": "#0a62a9", "patriot": "#111111",
+                "teamgroup": "#e60012", "adata": "#c8102e", "western digital": "#6b2fa0", "prograde": "#0b2b5c"}
+_MODEL_COLORS = {"extreme pro": "#1a1a1a", "extreme": "#d4a017", "ultra": "#9aa0a6", "high endurance": "#e9e9e9",
+                 "evo plus": "#e85d24", "evo select": "#2e8b57", "pro plus": "#1f4fa3", "pro endurance": "#ffffff",
+                 "canvas select plus": "#d71920", "canvas go! plus": "#e88a1a", "play": "#3c3c3c", "purple": "#6b2fa0"}
+
+
+def std_size_gb(nbytes):
+    """Disk size in bytes -> size printed on the label (GB)."""
+    if not nbytes:
+        return 0
+    gb = nbytes / 1e9
+    for std in STD_SIZES:
+        if gb <= std * 1.02:
+            return std
+    return round(gb)
+
+
+def parse_label_text(text):
+    """Pick out brand, line, size, speed marks from OCR'd label text."""
+    out = {}
+    t = " " + re.sub(r"\s+", " ", text or "") + " "
+    low = t.lower()
+    for name, keys in LABEL_BRANDS:
+        if any(k in low for k in keys):
+            out["brand"] = name
+            break
+    for m in LABEL_MODELS:
+        if re.search(r"(?<![a-z])" + re.escape(m.lower()) + r"(?![a-z])", low):
+            out["model"] = m
+            break
+    sizes = []
+    for num, unit in re.findall(r"(\d{1,4}(?:[.,]\d)?)\s*([GT])\s*[B8]", t, re.I):
+        v = float(num.replace(",", "."))
+        gb = v * 1000 if unit.upper() == "T" else v
+        if gb in STD_SIZES or (unit.upper() == "T" and v <= 2):
+            sizes.append(gb)
+    if sizes:
+        out["labeled_gb"] = int(max(sizes))
+    up = t.upper()
+    v = re.findall(r"(?<![A-Z0-9])V\s?(90|60|30|10|6)(?![0-9])", up)
+    if v:
+        out["claimed_class"] = "V" + str(max(int(x) for x in v))
+    elif re.search(r"(?<![A-Z0-9])U\s?3(?![0-9])", up):
+        out["claimed_class"] = "U3"
+    elif re.search(r"(?<![A-Z0-9])U\s?1(?![0-9])", up):
+        out["claimed_class"] = "U1"
+    elif re.search(r"CLASS\s?10|(?<![A-Z0-9])C\s?10(?![0-9])", up):
+        out["claimed_class"] = "Class 10"
+    a = re.findall(r"(?<![A-Z0-9])A\s?([12])(?![0-9])", up)
+    if a:
+        out["claimed_app"] = "A" + max(a)
+    for kind in ("SDXC", "SDHC", "SDUC"):
+        if kind in up.replace(" ", ""):
+            out["card_type"] = kind
+    sp = [int(x) for x in re.findall(r"(\d{2,3})\s*MB\s*/?\s*S", up)]
+    if sp:
+        out["label_speed"] = max(sp)
+    return out
+
+
+def guess_color(brand="", model=""):
+    m, b = (model or "").lower(), (brand or "").lower()
+    return _MODEL_COLORS.get(m) or BRAND_COLORS.get(b)
+
+
+def photo_color(path):
+    """Main color of the card in a photo (center of the picture, ignoring near white/black)."""
+    if not HAVE_PIL:
+        return None
+    try:
+        im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        w, h = im.size
+        im = im.crop((int(w * .33), int(h * .3), int(w * .67), int(h * .7))).resize((80, 80))
+        q = im.quantize(colors=6).convert("RGB")
+        counts = sorted(q.getcolors(6400), reverse=True)
+        for n, (r, g, b) in counts:
+            mx, mn = max(r, g, b), min(r, g, b)
+            if mx > 235 and mn > 215:      # paper / white background
+                continue
+            if mx < 25:                    # deep shadow
+                continue
+            return f"#{r:02x}{g:02x}{b:02x}"
+        n, (r, g, b) = counts[0]
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except Exception:
+        return None
+
+
+def ocr_photo(path):
+    """Read the text printed on the card. Returns (text, note)."""
+    if not HAVE_PIL:
+        return "", "Install Pillow to read labels from photos."
+    try:
+        import pytesseract
+    except Exception:
+        return "", ("Reading the label needs Tesseract OCR. On a Pi run: sudo apt install tesseract-ocr python3-pytesseract  "
+                    "- on Windows re-run the installer (or: pip install pytesseract + install Tesseract-OCR).")
+    if IS_WIN:
+        for c in (r"C:\Program Files\Tesseract-OCR\tesseract.exe", r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+                  os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Tesseract-OCR", "tesseract.exe")):
+            if os.path.exists(c):
+                pytesseract.pytesseract.tesseract_cmd = c
+                break
+    try:
+        im = ImageOps.exif_transpose(Image.open(path)).convert("L")
+        if im.width < 2400:
+            f = 2400 / im.width
+            im = im.resize((2400, int(im.height * f)), Image.LANCZOS)
+        im = ImageOps.autocontrast(im)
+        texts = []
+        for variant in (im, ImageOps.invert(im)):
+            for psm in (11, 6):
+                try:
+                    texts.append(pytesseract.image_to_string(variant, config=f"--psm {psm}"))
+                except Exception:
+                    pass
+        txt = "\n".join(texts)
+        return txt, "" if txt.strip() else "No text could be read from the photo - try a sharper, closer photo."
+    except Exception as e:
+        return "", f"Couldn't read the photo: {e}"
+
+
+def win_disk_details(root):
+    """Physical disk info behind a drive letter (Windows)."""
+    if not IS_WIN:
+        return {}
+    letter = root[0]
+    ps = ("$ErrorActionPreference='SilentlyContinue';"
+          f"$p=Get-Partition -DriveLetter {letter};$d=Get-Disk -Number $p.DiskNumber;"
+          "$pd=Get-PhysicalDisk | Where-Object DeviceId -eq $d.Number;"
+          "[pscustomobject]@{FriendlyName=$d.FriendlyName;Model=$d.Model;Serial=$d.SerialNumber;Bus=[string]$d.BusType;"
+          "Size=$d.Size;Partitions=$d.NumberOfPartitions;Style=[string]$d.PartitionStyle;Media=[string]$pd.MediaType}|ConvertTo-Json")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20,
+                             creationflags=0x08000000)
+        d = json.loads(out.stdout or "{}")
+        return {k: v for k, v in d.items() if v not in (None, "", 0)}
+    except Exception:
+        return {}
+
+
+def linux_disk_size(dev):
+    try:
+        base = os.path.basename(os.path.realpath(dev))
+        disk = base.rsplit("p", 1)[0] if base.startswith("mmcblk") else base.rstrip("0123456789")
+        with open(f"/sys/block/{disk}/size") as f:
+            return int(f.read().strip()) * 512
+    except Exception:
+        return 0
+
+
+def content_hints(path):
+    """What the card seems to be used for, from its top-level files."""
+    try:
+        names = {n.lower() for n in os.listdir(mount_point(path))}
+    except Exception:
+        return []
+    hints = []
+    if {"config.txt", "cmdline.txt"} <= names or "bootcode.bin" in names or "start4.elf" in names:
+        hints.append("Raspberry Pi boot card")
+    if "dcim" in names:
+        hints.append("camera / phone photos (DCIM)")
+    if "nintendo" in names:
+        hints.append("Nintendo Switch")
+    if "android" in names or "lost.dir" in names:
+        hints.append("Android phone/tablet")
+    if "private" in names and "dcim" in names:
+        hints.append("Sony camera")
+    if any(n.startswith(("normal", "event", "dashcam", "movie")) for n in names):
+        hints.append("dashcam")
+    if "retroarch" in names or "roms" in names:
+        hints.append("retro gaming handheld")
+    return hints
+
+
+def community_lookup(brand, gb):
+    """How many full tests of this card are in The Flash Standard."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(COMMUNITY_PAGE + "cards.json", timeout=6) as r:
+            rows = json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+    b = (brand or "").strip().lower()
+    m = [x for x in rows if (x.get("brand") or "").strip().lower() == b and (not gb or float(x.get("labeled_gb") or 0) == float(gb))]
+    if not m:
+        return {"tests": 0}
+    w = sorted(x["write_avg"] for x in m if not x.get("fake"))
+    rd = sorted(x["read_avg"] for x in m if not x.get("fake"))
+    return {"tests": len(m), "fakes": sum(1 for x in m if x.get("fake")),
+            "write": w[len(w) // 2] if w else 0, "read": rd[len(rd) // 2] if rd else 0,
+            "stores": sorted({x.get("bought_at") for x in m if x.get("bought_at")})[:5]}
+
+
+def deep_scan(path=None, photo=None):
+    """Everything we can find out. Returns (fields, report_lines)."""
+    found, lines = {}, []
+    if path and os.path.isdir(path):
+        info = card_info(path)
+        found["_info"] = info
+        disk_bytes = 0
+        if IS_WIN:
+            dd = win_disk_details(info.get("mount", path))
+            if dd:
+                disk_bytes = int(dd.get("Size") or 0)
+                lines.append(f"Reader / disk: {dd.get('FriendlyName') or dd.get('Model', '?')}  (bus {dd.get('Bus', '?')})")
+                if dd.get("Serial"):
+                    lines.append(f"Disk serial: {str(dd['Serial']).strip()}")
+                if dd.get("Partitions"):
+                    lines.append(f"Partitions: {dd['Partitions']} ({dd.get('Style', '')})")
+        elif info.get("device"):
+            disk_bytes = linux_disk_size(info["device"])
+            if info.get("reader_model"):
+                lines.append(f"Reader: {info.get('reader_vendor', '')} {info['reader_model']}".strip())
+        total = disk_bytes or info.get("fs_total") or 0
+        if total:
+            found["labeled_gb"] = std_size_gb(total)
+            lines.append(f"Card size: {human(total)} → label size about {found['labeled_gb']} GB "
+                         f"({card_type_for(found['labeled_gb'])})")
+        if info.get("fs_type") or info.get("fs_label"):
+            lines.append(f"File system: {info.get('fs_type', '?')}  label '{info.get('fs_label', '')}'  "
+                         f"free {human(info.get('fs_free', 0))}")
+        if info.get("manufacturer"):
+            mk = info["manufacturer"]
+            lines.append(f"Chip maker (CID): {mk}  product '{info.get('sd_name', '')}'  made {info.get('sd_date', '')}  "
+                         f"serial {info.get('sd_serial', '')}")
+            if "Unknown" not in mk:
+                found["brand"] = mk.split(" /")[0].split(" (")[0]
+            else:
+                lines.append("  ⚠ Unknown chip maker - common on no-name and counterfeit cards.")
+        elif not IS_WIN:
+            lines.append("Chip ID (CID): not readable through a USB reader (needs a built-in SD slot).")
+        lab = (info.get("fs_label") or "").strip()
+        if lab and "brand" not in found:
+            pb = parse_label_text(lab)
+            if pb.get("brand"):
+                found["brand"] = pb["brand"]
+                lines.append(f"Brand from the volume label: {pb['brand']}")
+        hints = content_hints(path)
+        if hints:
+            found["used_for"] = ", ".join(hints)
+            lines.append("Looks like it's used for: " + found["used_for"])
+    if photo and os.path.exists(photo):
+        col = photo_color(photo)
+        if col:
+            found["color"] = col
+            lines.append(f"Card color from the photo: {col}")
+        txt, note = ocr_photo(photo)
+        if txt.strip():
+            lab = parse_label_text(txt)
+            if lab:
+                nice = {"brand": "brand", "model": "line", "labeled_gb": "size", "claimed_class": "speed mark", "claimed_app": "app class",
+                        "card_type": "type", "label_speed": "speed"}
+                unit = {"labeled_gb": " GB", "label_speed": " MB/s"}
+                lines.append("From the label photo: " + ", ".join(f"{nice.get(k, k)} {v}{unit.get(k, '')}" for k, v in lab.items()))
+                for k in ("brand", "model", "labeled_gb", "claimed_class", "claimed_app", "label_speed"):
+                    if k in lab:
+                        if k == "labeled_gb" and "labeled_gb" in found and found["labeled_gb"] != lab[k]:
+                            lines.append(f"  ⚠ The label says {lab[k]} GB but the card reports about {found['labeled_gb']} GB.")
+                            continue
+                        found[k] = lab[k]
+            else:
+                lines.append("Read some text from the photo but couldn't spot the brand or size.")
+        elif note:
+            lines.append(note)
+    if "color" not in found:
+        c = guess_color(found.get("brand"), found.get("model"))
+        if c:
+            found["color"] = c
+    if found.get("brand"):
+        cl = community_lookup(found["brand"], found.get("labeled_gb"))
+        if cl is None:
+            lines.append("Community database: couldn't connect.")
+        elif cl["tests"]:
+            s = (f"Community: {cl['tests']} full test(s) of {found['brand']} {found.get('labeled_gb', '')} GB, "
+                 f"median write {cl['write']:.0f} / read {cl['read']:.0f} MB/s")
+            if cl["fakes"]:
+                s += f"  🚨 {cl['fakes']} FAKE reported"
+            if cl["stores"]:
+                s += f"  (bought at {', '.join(cl['stores'])})"
+            lines.append(s)
+        else:
+            lines.append(f"Community: no tests of this card yet - yours could be the first!")
+    return found, lines
+
+
+# --------------------------------------------------------------------------
 # Community sharing (full bit-by-bit tests only)
 # --------------------------------------------------------------------------
 def share_check(payload):
@@ -1257,6 +1570,8 @@ class App(tk.Tk if tk else object):
         self.color = "#1f2a44"
         self.last_report = None
         self.last_rid = None
+        self._auto_gb = None
+        self._color_user = False
         self._imgrefs = {}
         self._art_job = None
         self._style()
@@ -1332,6 +1647,8 @@ class App(tk.Tk if tk else object):
         self.drive_cb.bind("<<ComboboxSelected>>", lambda e: self.on_drive())
         ttk.Button(f1, text="Refresh", command=self.refresh_drives).grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Button(f1, text="Browse folder…", command=self.browse).grid(row=1, column=1, sticky="w", pady=(6, 0), padx=6)
+        self.scan_btn = ttk.Button(f1, text="🔍 Scan card", style="Go.TButton", command=self.scan)
+        self.scan_btn.grid(row=1, column=2, sticky="e", pady=(6, 0))
         self.info_lbl = ttk.Label(f1, text="", style="Muted.TLabel", wraplength=360, justify="left")
         self.info_lbl.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
@@ -1576,7 +1893,7 @@ class App(tk.Tk if tk else object):
             gb = info["fs_total"] / 1e9
             for std in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1024, 2000):
                 if gb <= std * 1.02:
-                    self.v["labeled_gb"].set(str(std)); break
+                    self.v["labeled_gb"].set(str(std)); self._auto_gb = str(std); break
             self.schedule_art()
         if not self.v["brand"].get() and info.get("manufacturer") and "Unknown" not in info["manufacturer"]:
             self.v["brand"].set(info["manufacturer"].split(" /")[0].split(" (")[0])
@@ -1584,6 +1901,7 @@ class App(tk.Tk if tk else object):
     def pick_color(self):
         c = colorchooser.askcolor(color=self.color, title="Card color")
         if c and c[1]:
+            self._color_user = True
             self.color = c[1]
             self.color_btn.configure(bg=self.color, activebackground=self.color)
             self.schedule_art()
@@ -1598,7 +1916,7 @@ class App(tk.Tk if tk else object):
         cw, ch = int(canvas["width"]), int(canvas["height"])
         img = None
         try:
-            if HAVE_PIL:
+            if HAVE_PIL and ImageTk:
                 im = pil if pil is not None else Image.open(path)
                 im = ImageOps.exif_transpose(im) if pil is None else im
                 im = im.copy(); im.thumbnail((cw, ch))
@@ -1630,6 +1948,7 @@ class App(tk.Tk if tk else object):
         if p:
             self.photo_src = p
             self.update_art()
+            self.scan(auto=True)
 
     def clear_photo(self):
         self.photo_src = None
@@ -1657,6 +1976,74 @@ class App(tk.Tk if tk else object):
         cv2.imwrite(p, frame)
         self.photo_src = p
         self.update_art()
+        self.scan(auto=True)
+
+    # ----------------------------------------------------------- scan
+    def scan(self, auto=False):
+        if getattr(self, "_scanning", False) or (self.engine and self.engine.is_alive()):
+            return
+        p = self.target_path()
+        if p and (not os.path.isdir(p) or is_system_disk(p)):
+            p = None
+        photo = self.photo_src
+        if not p and not photo:
+            if not auto:
+                messagebox.showinfo(APP, "Pick the SD card at the top (and/or add a photo of its label), then press Scan.")
+            return
+        self._scanning = True
+        self.scan_btn.configure(state="disabled", text="Scanning…")
+        self.phase_lbl.configure(text="Scanning the card…")
+        self.result_txt.delete("1.0", "end")
+        self.result_txt.insert("end", "🔍 Scanning…\n", "big")
+        self.result_txt.insert("end", "Reading the card's chip and disk info" + (", reading the label photo" if photo else "")
+                               + " and checking the community database.\n", "muted")
+
+        def work():
+            try:
+                res = deep_scan(p, photo)
+            except Exception as e:
+                res = ({}, [f"Scan problem: {e}"])
+            self.q.put({"type": "scan", "found": res[0], "lines": res[1]})
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_scan(self, found, lines):
+        self._scanning = False
+        self.scan_btn.configure(state="normal", text="🔍 Scan card")
+        self.phase_lbl.configure(text="Scan done - check the details, then press Start")
+        filled = []
+        for k in ("brand", "model"):
+            if found.get(k) and not self.v[k].get().strip():
+                self.v[k].set(found[k]); filled.append(k)
+        if found.get("labeled_gb"):
+            cur = self.v["labeled_gb"].get().strip()
+            if not cur or cur == getattr(self, "_auto_gb", None):
+                self.v["labeled_gb"].set(f"{found['labeled_gb']:g}"); self._auto_gb = f"{found['labeled_gb']:g}"; filled.append("size")
+        if found.get("claimed_class") and self.v["claimed_class"].get() == "Unknown":
+            self.v["claimed_class"].set(found["claimed_class"]); filled.append("speed mark")
+        if found.get("claimed_app") and self.v["claimed_app"].get() not in ("A1", "A2"):
+            self.v["claimed_app"].set(found["claimed_app"]); filled.append("app class")
+        if found.get("color") and not getattr(self, "_color_user", False):
+            self.color = found["color"]; self.color_btn.configure(bg=self.color, activebackground=self.color); filled.append("color")
+        extra = []
+        if found.get("used_for"):
+            extra.append("used for " + found["used_for"])
+        if found.get("label_speed"):
+            extra.append(f"label says up to {found['label_speed']} MB/s")
+        if extra and not self.v["notes"].get().strip():
+            self.v["notes"].set("; ".join(extra)); filled.append("notes")
+        if found.get("_info"):
+            self.cur_info = found["_info"]
+        tx = self.result_txt
+        tx.delete("1.0", "end")
+        tx.insert("end", "🔍 Scan results\n", "big")
+        for ln in lines:
+            tag = "bad" if ("FAKE" in ln or "⚠" in ln) else "muted" if ln.startswith(("Community: no", "Chip ID (CID): not")) else ""
+            tx.insert("end", "• " + ln + "\n", tag)
+        tx.insert("end", "\n")
+        if filled:
+            tx.insert("end", "Filled in: " + ", ".join(filled) + ". ", "good")
+        tx.insert("end", "Fields you already typed were left alone. Check them against the label, then press Start.\n", "muted")
+        self.schedule_art()
 
     # ----------------------------------------------------------- run
     def start(self):
@@ -1713,7 +2100,9 @@ class App(tk.Tk if tk else object):
 
     def handle(self, m):
         t = m["type"]
-        if t == "plan":
+        if t == "scan":
+            self.apply_scan(m["found"], m["lines"])
+        elif t == "plan":
             self.plan = m["plan"]
             self.result_txt.insert("end", f"Will write and verify {human(m['plan'])} "
                                           f"({m['passes']} pass{'es' if m['passes'] > 1 else ''}).\n", "muted")

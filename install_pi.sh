@@ -6,6 +6,10 @@ DEST="$HOME/.local/share/sd-validator"
 echo "Installing Modern Day SD Card Validator..."
 sudo apt-get update -qq || true
 sudo apt-get install -y python3 python3-tk python3-pil python3-pil.imagetk
+echo "Installing label reader (Tesseract OCR) for the Scan button..."
+sudo apt-get install -y tesseract-ocr || true
+python3 -c "import pytesseract" 2>/dev/null || sudo apt-get install -y python3-pytesseract 2>/dev/null || \
+  python3 -m pip install --user --break-system-packages pytesseract 2>/dev/null || true
 mkdir -p "$DEST" "$HOME/.local/share/applications" "$HOME/Desktop"
 if [ -f "$DIR/sd_validator.py" ]; then
   cp "$DIR/sd_validator.py" "$DEST/"

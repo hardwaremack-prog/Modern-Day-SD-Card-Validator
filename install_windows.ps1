@@ -25,7 +25,12 @@ foreach ($f in @("sd_validator.py", "Run_SD_Validator_Windows.bat")) {
   Invoke-WebRequest "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/$f" -OutFile (Join-Path $dest $f) -UseBasicParsing
 }
 Write-Host "Installing Pillow (card pictures)..."
-& $py -m pip install --quiet --disable-pip-version-check pillow
+& $py -m pip install --quiet --disable-pip-version-check pillow pytesseract
+$tess = @("$env:ProgramFiles\Tesseract-OCR\tesseract.exe", "${env:ProgramFiles(x86)}\Tesseract-OCR\tesseract.exe", "$env:LOCALAPPDATA\Programs\Tesseract-OCR\tesseract.exe") | Where-Object { Test-Path $_ }
+if (-not $tess) {
+  Write-Host "Installing Tesseract OCR (lets the Scan button read card labels from photos)..." -ForegroundColor Yellow
+  try { winget install -e --id UB-Mannheim.TesseractOCR --accept-package-agreements --accept-source-agreements --silent | Out-Null } catch { Write-Host "  (skipped - you can install it later)" }
+}
 
 $pyw = (& $py -c "import sys,os; print(os.path.join(os.path.dirname(sys.executable),'pythonw.exe'))").Trim()
 $ws = New-Object -ComObject WScript.Shell
