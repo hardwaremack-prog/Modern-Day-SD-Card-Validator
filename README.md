@@ -57,6 +57,9 @@ Both installers add a Desktop icon and a menu entry. The Windows installer also 
 | 🕵️ **Fake card detection** | Every block carries its own address. If a card loses data or loops back to the start, you see the **real** capacity. |
 | 🚀 **Real speeds** | Average, sustained, min and max write/read, with the computer's cache bypassed, plus a live graph across the whole card. |
 | 🔍 **Scan card** | One click fills in the details. It reads the card's size, the reader, the chip ID (on built-in slots) and what the card is used for, reads the **label from a photo or webcam** (brand, line, size, V30/U3/A2 marks, color), and shows what the community found for that card. |
+| 📱 **Phone photo** | Press **Phone photo**, scan the QR code with your phone, and snap the label. The photo goes straight to the app or web page and gets read automatically. |
+| 🆔 **Card ID** | Each card gets an ID automatically: the **chip serial (CID)** when the reader allows it (built-in slots on Linux), otherwise the volume serial. Retests of the same card get linked in your catalog, and the community database can tell when the same card was tested again (only a scrambled form of the serial is shared). |
+| ⟳ **Updates** | The app shows its version, checks GitHub for a newer one, and updates itself with one click. Your catalog and settings are kept. |
 | 🏷 **Label check** | Compares what you measured with Class 10 / U1 / U3 / V30 / V60 / V90 and A1 / A2 (4K random IOPS). |
 | 🔁 **Durability passes** | Run 1–50 write + verify passes to wear-test a card. |
 | 🎓 **Grade A–F** | A plain-English verdict, e.g. *PASS - every bit verified* or *FAKE CARD - real capacity about 58 GB*. |

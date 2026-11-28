@@ -31,7 +31,8 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.1"
+VERSION = "1.2"
+RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
 MiB = 1024 * 1024
@@ -401,6 +402,12 @@ def card_info(path):
         if dev:
             info["device"] = dev
             try:
+                for u in os.listdir("/dev/disk/by-uuid"):
+                    if os.path.realpath(os.path.join("/dev/disk/by-uuid", u)) == os.path.realpath(dev):
+                        info["fs_uuid"] = u
+            except Exception:
+                pass
+            try:
                 for lab in os.listdir("/dev/disk/by-label"):
                     if os.path.realpath(os.path.join("/dev/disk/by-label", lab)) == os.path.realpath(dev):
                         info["fs_label"] = lab.replace("\\x20", " ")
@@ -433,6 +440,16 @@ def card_info(path):
     except Exception:
         pass
     return info
+
+
+def card_uid(info):
+    """(source, id) - 'chip' = permanent CID serial, 'volume' = changes when reformatted."""
+    if info.get("sd_cid"):
+        return "chip", info["sd_cid"].lower()
+    vs = info.get("volume_serial") or info.get("fs_uuid")
+    if vs:
+        return "volume", f"{vs}-{int(info.get('fs_total') or 0) // 10**8}"
+    return "", ""
 
 
 def card_type_for(gb):
@@ -972,6 +989,7 @@ COLUMNS = [
     ("notes", "TEXT"), ("photo_path", "TEXT"), ("art_path", "TEXT"), ("report_path", "TEXT"),
     ("result_json", "TEXT"), ("host", "TEXT"), ("bought_at", "TEXT"), ("price", "TEXT"),
     ("card_info_json", "TEXT"), ("test_id", "TEXT"), ("full_test", "INTEGER"), ("shared", "TEXT"),
+    ("card_uid", "TEXT"), ("uid_source", "TEXT"),
 ]
 
 
@@ -1001,6 +1019,9 @@ class Catalog:
         self.db.execute(f"UPDATE tests SET {sets} WHERE id=?", list(kw.values()) + [rid])
         self.db.commit()
 
+    def last_for_uid(self, uid):
+        return self.db.execute("SELECT * FROM tests WHERE card_uid=? ORDER BY id DESC LIMIT 1", (uid,)).fetchone() if uid else None
+
     def all(self, search=""):
         if search:
             like = f"%{search}%"
@@ -1012,7 +1033,10 @@ class Catalog:
     def get(self, rid):
         return self.db.execute("SELECT * FROM tests WHERE id=?", (rid,)).fetchone()
 
-    def history(self, nickname, cid):
+    def history(self, nickname, cid, uid=""):
+        if uid:
+            return self.db.execute("SELECT * FROM tests WHERE card_uid=? OR (nickname=? AND nickname!='') ORDER BY id",
+                                   (uid, nickname)).fetchall()
         if cid:
             return self.db.execute("SELECT * FROM tests WHERE cid=? OR (nickname=? AND nickname!='') ORDER BY id",
                                    (cid, nickname)).fetchall()
@@ -1400,6 +1424,13 @@ def community_lookup(brand, gb):
             "stores": sorted({x.get("bought_at") for x in m if x.get("bought_at")})[:5]}
 
 
+def _catalog_last(uid):
+    try:
+        return Catalog().last_for_uid(uid)
+    except Exception:
+        return None
+
+
 def deep_scan(path=None, photo=None):
     """Everything we can find out. Returns (fields, report_lines)."""
     found, lines = {}, []
@@ -1444,6 +1475,19 @@ def deep_scan(path=None, photo=None):
             if pb.get("brand"):
                 found["brand"] = pb["brand"]
                 lines.append(f"Brand from the volume label: {pb['brand']}")
+        src, uid = card_uid(info)
+        if src == "chip":
+            lines.append(f"Unique card ID: chip serial (CID) {uid}. Permanent, so retests of this card get linked.")
+        elif src == "volume":
+            lines.append(f"Card ID: volume serial {uid.split('-')[0]}. Changes if the card is reformatted. "
+                         "(A built-in SD slot on Linux can read the permanent chip serial.)")
+        else:
+            lines.append("No serial number readable on this card/reader.")
+        if src:
+            prev = _catalog_last(uid)
+            if prev:
+                found["nickname"] = prev["nickname"]
+                lines.append(f"You've tested this exact card before: '{prev['nickname']}' on {prev['tested_at']} ({prev['verdict']}).")
         hints = content_hints(path)
         if hints:
             found["used_for"] = ", ".join(hints)
@@ -1493,6 +1537,138 @@ def deep_scan(path=None, photo=None):
 
 
 # --------------------------------------------------------------------------
+# Phone bridge: scan a QR code, take a photo of the label with your phone
+# --------------------------------------------------------------------------
+PHONE_PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Send a label photo</title><style>body{margin:0;background:#0a0f1a;color:#e8eef8;font:17px system-ui,sans-serif;text-align:center;padding:28px 18px}
+h1{font-size:24px;margin:8px 0 6px}p{color:#9fb0c9}.b{display:block;width:100%;padding:22px;border:0;border-radius:18px;font-size:21px;font-weight:800;
+background:linear-gradient(135deg,#2f7cf6,#2563eb);color:#fff;margin:22px 0}#st{font-size:18px;min-height:30px}img{max-width:100%;border-radius:14px;margin-top:10px}</style></head>
+<body><div style="font-size:46px">&#128247;</div><h1>Photo of the SD card label</h1><p>Hold the card close, label facing the camera, in good light. Fill the screen with the card.</p>
+<label class="b">&#128248; Take photo<input id="f" type="file" accept="image/*" capture="environment" hidden></label>
+<div id="st"></div><img id="pv">
+<script>
+const st=document.getElementById('st');
+document.getElementById('f').onchange=async e=>{const file=e.target.files[0];if(!file)return;st.textContent='Sending...';
+ try{const img=await createImageBitmap(file);const s=Math.min(1,1800/Math.max(img.width,img.height));const c=document.createElement('canvas');
+ c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+ const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.88));document.getElementById('pv').src=URL.createObjectURL(blob);
+ const r=await fetch(location.pathname.replace(/\/$/,'')+'/photo',{method:'POST',body:blob});
+ st.innerHTML=r.ok?'&#9989; Sent! Look at your computer.<br><small>You can take another one.</small>':'&#10060; The computer said no ('+r.status+')';}
+ catch(err){st.textContent='&#10060; '+err.message;} e.target.value='';};
+</script></body></html>"""
+
+
+def lan_ip():
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+class PhoneBridge:
+    """Tiny web server on your Wi-Fi. The phone opens it from the QR code and uploads a photo."""
+    def __init__(self, q):
+        self.q, self.httpd, self.url = q, None, None
+
+    def start(self):
+        if self.httpd:
+            return self.url
+        import http.server
+        q, token = self.q, uuid.uuid4().hex[:10]
+        os.makedirs(PHOTO_DIR, exist_ok=True)
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, body=b"", ctype="text/plain"):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path.split("?")[0].rstrip("/") != "/" + token:
+                    return self._send(404, b"not found")
+                q.put({"type": "phone_opened"})
+                self._send(200, PHONE_PAGE.encode(), "text/html; charset=utf-8")
+
+            def do_POST(self):
+                if self.path != f"/{token}/photo":
+                    return self._send(404, b"not found")
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 25 * MiB:
+                    return self._send(413, b"too big")
+                data = self.rfile.read(n)
+                path = os.path.join(PHOTO_DIR, f"phone_{datetime.datetime.now():%Y%m%d_%H%M%S}.jpg")
+                with open(path, "wb") as f:
+                    f.write(data)
+                q.put({"type": "phone_photo", "path": path})
+                self._send(200, b"ok")
+
+        self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", 0), H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://{lan_ip()}:{self.httpd.server_address[1]}/{token}"
+        return self.url
+
+    def stop(self):
+        if self.httpd:
+            try:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+            except Exception:
+                pass
+        self.httpd = self.url = None
+
+
+def qr_image(text, box=8):
+    try:
+        import qrcode
+    except Exception:
+        return None
+    qr = qrcode.QRCode(border=2, box_size=box, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    qr.add_data(text)
+    qr.make(fit=True)
+    return qr.make_image(fill_color="black", back_color="white").convert("RGB")
+
+
+# --------------------------------------------------------------------------
+# Updates
+# --------------------------------------------------------------------------
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))) or (0,)
+
+
+def check_update():
+    """Returns (latest_version, new_source_text) or raises."""
+    import urllib.request
+    req = urllib.request.Request(RAW_BASE + "sd_validator.py", headers={"Cache-Control": "no-cache", "User-Agent": APP})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        text = r.read().decode("utf-8")
+    m = re.search(r'^VERSION = "([^"]+)"', text, re.M)
+    if not m:
+        raise RuntimeError("Couldn't find a version number in the download.")
+    return m.group(1), text
+
+
+def install_update(text):
+    compile(text, "sd_validator.py", "exec")          # refuse broken downloads
+    me = os.path.abspath(__file__)
+    shutil.copy2(me, me + ".bak")
+    tmp = me + ".new"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, me)
+    return me
+
+
+# --------------------------------------------------------------------------
 # Community sharing (full bit-by-bit tests only)
 # --------------------------------------------------------------------------
 def share_check(payload):
@@ -1533,6 +1709,8 @@ def build_share(row, res):
         "passes": int(res.get("passes_done", 0)), "duration_min": f(res.get("duration", 0) / 60, 1),
         "verdict": r.get("verdict") or "", "grade": r.get("grade") or "", "score": r.get("score"),
         "full_test": bool(res.get("full_test")), "mode": res.get("mode", ""),
+        "card_uid": hashlib.sha256(("flashstd:" + r["card_uid"]).encode()).hexdigest()[:16] if r.get("card_uid") else "",
+        "uid_source": r.get("uid_source") or "",
     }
     p["check"] = share_check(p)
     return p
@@ -1578,8 +1756,8 @@ class App(tk.Tk if tk else object):
         super().__init__()
         self.title(f"{APP} {VERSION}")
         self.configure(bg=BG)
-        self.geometry("1180x780")
-        self.minsize(1000, 680)
+        self.geometry("1180x870")
+        self.minsize(1000, 800)
         self.catalog = Catalog()
         self.q = queue.Queue()
         self.engine = None
@@ -1606,6 +1784,8 @@ class App(tk.Tk if tk else object):
         self.update_art()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.poll)
+        self.bridge = PhoneBridge(self.q)
+        self.after(4000, lambda: self.update_app(ask=False))
 
     # ---------------------------------------------------------------- style
     def _style(self):
@@ -1702,6 +1882,7 @@ class App(tk.Tk if tk else object):
         ttk.Button(pic, text="Add photo…", command=self.add_photo).pack(fill="x", pady=(4, 0))
         self.cam_btn = ttk.Button(pic, text="Webcam snap", command=self.webcam)
         self.cam_btn.pack(fill="x", pady=(4, 0))
+        ttk.Button(pic, text="📱 Phone photo", command=self.phone_photo).pack(fill="x", pady=(4, 0))
         ttk.Button(pic, text="Clear photo", command=self.clear_photo).pack(fill="x", pady=(4, 0))
 
         # 3. options
@@ -1732,6 +1913,11 @@ class App(tk.Tk if tk else object):
         self.stop_btn.pack(side="left", padx=8)
         ttk.Label(left, text="Your files on the card are not touched.\nOnly free space is used for test files.",
                   style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+        vr = ttk.Frame(left, style="Panel.TFrame"); vr.pack(fill="x", side="bottom", pady=(8, 0))
+        self.ver_lbl = ttk.Label(vr, text=f"Version {VERSION}", style="Muted.TLabel")
+        self.ver_lbl.pack(side="left")
+        self.upd_btn = ttk.Button(vr, text="⟳ Check for updates", command=lambda: self.update_app(ask=True))
+        self.upd_btn.pack(side="right")
 
         # right: live view
         right.columnconfigure(0, weight=1)
@@ -1995,6 +2181,96 @@ class App(tk.Tk if tk else object):
         self.update_art()
         self.scan(auto=True)
 
+    # ----------------------------------------------------------- phone
+    def phone_photo(self):
+        try:
+            url = self.bridge.start()
+        except Exception as e:
+            messagebox.showerror(APP, f"Couldn't start the phone link: {e}")
+            return
+        if getattr(self, "phone_win", None) and self.phone_win.winfo_exists():
+            self.phone_win.lift(); return
+        w = tk.Toplevel(self); w.title("Use your phone"); w.configure(bg=PANEL); w.resizable(False, False)
+        self.phone_win = w
+        tk.Label(w, text="📱 Scan this with your phone's camera", bg=PANEL, fg=FG, font=("TkDefaultFont", 14, "bold")).pack(padx=20, pady=(16, 4))
+        tk.Label(w, text="Then take a photo of the SD card label. It comes straight back here.", bg=PANEL, fg=MUTED).pack(padx=20)
+        img = qr_image(url)
+        if img is not None and ImageTk:
+            self._imgrefs["qr"] = ImageTk.PhotoImage(img.resize((300, 300), Image.NEAREST))
+            tk.Label(w, image=self._imgrefs["qr"], bg="white").pack(padx=20, pady=12)
+        else:
+            tk.Label(w, text="(Install the 'qrcode' package to show a QR code: pip install qrcode)\nOr type this address on your phone:",
+                     bg=PANEL, fg=ORANGE).pack(padx=20, pady=10)
+        e = tk.Entry(w, width=42, justify="center", bg="#0d1220", fg=FG, relief="flat", readonlybackground="#0d1220")
+        e.insert(0, url); e.configure(state="readonly"); e.pack(padx=20, pady=(0, 6))
+        tk.Label(w, text="Your phone must be on the same Wi-Fi as this computer.\n"
+                         "If Windows asks about the firewall, allow private networks.", bg=PANEL, fg=MUTED, justify="center").pack(padx=20)
+        self.phone_status = tk.Label(w, text="Waiting for your phone…", bg=PANEL, fg=ACC, font=("TkDefaultFont", 11, "bold"))
+        self.phone_status.pack(pady=10)
+
+        def close():
+            self.bridge.stop(); w.destroy(); self.phone_win = None
+        ttk.Button(w, text="Done", command=close).pack(pady=(0, 14))
+        w.protocol("WM_DELETE_WINDOW", close)
+
+    # ----------------------------------------------------------- updates
+    def update_app(self, ask=True):
+        if getattr(self, "_updating", False):
+            return
+        self._updating = True
+        if ask:
+            self.upd_btn.configure(text="Checking…", state="disabled")
+
+        def work():
+            try:
+                ver, text = check_update()
+                self.q.put({"type": "update", "ask": ask, "ver": ver, "text": text})
+            except Exception as e:
+                self.q.put({"type": "update", "ask": ask, "error": str(e)})
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_result(self, m):
+        self._updating = False
+        self.upd_btn.configure(state="normal", text="⟳ Check for updates")
+        if m.get("error"):
+            if m["ask"]:
+                messagebox.showerror(APP, f"Couldn't check for updates:\n{m['error']}")
+            return
+        newer = vtuple(m["ver"]) > vtuple(VERSION)
+        if not newer:
+            self.ver_lbl.configure(text=f"Version {VERSION} · up to date")
+            if m["ask"]:
+                messagebox.showinfo(APP, f"You have the newest version ({VERSION}).")
+            return
+        self.ver_lbl.configure(text=f"Version {VERSION} · {m['ver']} available!", foreground=ORANGE)
+        self.upd_btn.configure(text=f"⬆ Update to {m['ver']}", style="Go.TButton",
+                               command=lambda: self._do_update(m))
+        if m["ask"]:
+            self._do_update(m)
+
+    def _do_update(self, m):
+        if self.engine and self.engine.is_alive():
+            messagebox.showinfo(APP, "Please wait until the test finishes, then update.")
+            return
+        if not messagebox.askyesno(APP, f"Version {m['ver']} is available (you have {VERSION}).\n\nUpdate now? "
+                                        "Your card catalog and settings are kept."):
+            return
+        try:
+            me = install_update(m["text"])
+        except Exception as e:
+            messagebox.showerror(APP, f"Update failed, nothing was changed:\n{e}")
+            return
+        if messagebox.askyesno(APP, f"Updated to {m['ver']}! Restart the app now?"):
+            self.bridge.stop()
+            self.destroy()
+            try:
+                if IS_WIN:
+                    subprocess.Popen([sys.executable, me], cwd=os.path.dirname(me), creationflags=0x00000008)
+                else:
+                    subprocess.Popen([sys.executable, me], cwd=os.path.dirname(me), start_new_session=True)
+            finally:
+                os._exit(0)
+
     # ----------------------------------------------------------- scan
     def scan(self, auto=False):
         if getattr(self, "_scanning", False) or (self.engine and self.engine.is_alive()):
@@ -2028,7 +2304,7 @@ class App(tk.Tk if tk else object):
         self.scan_btn.configure(state="normal", text="🔍 Scan card")
         self.phase_lbl.configure(text="Scan done - check the details, then press Start")
         filled = []
-        for k in ("brand", "model"):
+        for k in ("nickname", "brand", "model"):
             if found.get(k) and not self.v[k].get().strip():
                 self.v[k].set(found[k]); filled.append(k)
         if found.get("labeled_gb"):
@@ -2119,6 +2395,21 @@ class App(tk.Tk if tk else object):
         t = m["type"]
         if t == "scan":
             self.apply_scan(m["found"], m["lines"])
+        elif t == "phone_opened":
+            if getattr(self, "phone_status", None):
+                self.phone_status.configure(text="📱 Phone connected - take the photo on your phone")
+        elif t == "phone_photo":
+            self.photo_src = m["path"]
+            self.update_art()
+            if getattr(self, "phone_win", None):
+                try:
+                    self.phone_status.configure(text="✅ Photo received! Scanning it… (you can send another)")
+                except Exception:
+                    pass
+            self.deiconify(); self.lift()
+            self.scan(auto=True)
+        elif t == "update":
+            self._update_result(m)
         elif t == "plan":
             self.plan = m["plan"]
             self.result_txt.insert("end", f"Will write and verify {human(m['plan'])} "
@@ -2198,6 +2489,11 @@ class App(tk.Tk if tk else object):
     def complete(self, res):
         meta, info = self.run_meta, self.run_info
         verdict, grade, score, notes = judge(res, meta)
+        uid_src, uid = card_uid(info)
+        if uid and not meta.get("nickname"):
+            prev = self.catalog.last_for_uid(uid)
+            meta["nickname"] = (prev["nickname"] if prev and prev["nickname"] else
+                                f"{meta.get('brand') or 'Card'} {meta.get('labeled_gb') or ''}GB #{hashlib.sha256(uid.encode()).hexdigest()[:4].upper()}")
         now = datetime.datetime.now()
         stamp = now.strftime("%Y%m%d_%H%M%S")
         safe = "".join(ch for ch in (meta["nickname"] or meta["brand"] or "card") if ch.isalnum() or ch in "-_")[:30] or "card"
@@ -2225,7 +2521,7 @@ class App(tk.Tk if tk else object):
         cid = info.get("sd_cid", "")
         row = {"tested_at": now.strftime("%Y-%m-%d %H:%M"), **{k: meta[k] for k in ("nickname", "brand", "model", "labeled_gb",
                "claimed_class", "claimed_app", "color", "notes", "bought_at", "price")},
-               "card_info_json": json.dumps(info), "test_id": res.get("test_id"), "full_test": int(bool(res.get("full_test"))),
+               "card_info_json": json.dumps(info), "test_id": res.get("test_id"), "card_uid": uid, "uid_source": uid_src, "full_test": int(bool(res.get("full_test"))),
                "card_type": card_type_for(meta["labeled_gb"] or res["fs_total"] / 1e9), "cid": cid,
                "manufacturer": info.get("manufacturer", ""), "fs_label": info.get("fs_label", ""),
                "fs_type": info.get("fs_type", ""), "fs_total": res["fs_total"], "tested_bytes": res.get("written_bytes", 0),
@@ -2240,7 +2536,7 @@ class App(tk.Tk if tk else object):
                "report_path": report, "host": f"{platform.node()} ({platform.system()} {platform.machine()})",
                "result_json": json.dumps({k: v for k, v in res.items() if k not in ("write_samples", "read_samples")})}
         rid = self.catalog.add(row)
-        hist = self.catalog.history(meta["nickname"], cid)
+        hist = self.catalog.history(meta["nickname"], cid, uid)
         try:
             build_report(row, res, meta, info, notes, hist, report)
         except Exception as e:
@@ -2324,10 +2620,11 @@ class App(tk.Tk if tk else object):
                      ("Write", f"{(r['write_avg'] or 0):.1f} MB/s (sust. {(r['write_sustained'] or 0):.1f})"),
                      ("Read", f"{(r['read_avg'] or 0):.1f} MB/s"), ("Class", r["speed_rating"]), ("App", r["app_rating"]),
                      ("Maker", r["manufacturer"] or "-"), ("Bought", f"{r['bought_at'] or '-'} {r['price'] or ''}"),
+                     ("Card ID", (f"{r['card_uid'][:24]}… ({'chip serial' if r['uid_source'] == 'chip' else 'volume serial'})" if r["card_uid"] else "not available")),
                      ("Tested", r["tested_at"]), ("Full test", "yes" if r["full_test"] else "no (quick)"),
                      ("Shared", r["shared"] or "no"), ("Notes", r["notes"] or "")):
             t.insert("end", f"{k}: {v}\n")
-        hist = self.catalog.history(r["nickname"] or "", r["cid"] or "")
+        hist = self.catalog.history(r["nickname"] or "", r["cid"] or "", r["card_uid"] or "")
         if len(hist) > 1:
             t.insert("end", f"\nTested {len(hist)} times:\n")
             for h in hist:
@@ -2374,6 +2671,7 @@ class App(tk.Tk if tk else object):
                 return
             self.engine.stop()
             self.engine.join(timeout=5)
+        self.bridge.stop()
         self.destroy()
 
 

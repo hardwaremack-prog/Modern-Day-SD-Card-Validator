@@ -7,5 +7,5 @@ where py >nul 2>nul && (set PY=py -3) || (set PY=python)
   echo During install, tick "Add python.exe to PATH".
   pause & exit /b 1
 )
-%PY% -c "import PIL, pytesseract" >nul 2>nul || %PY% -m pip install --quiet pillow pytesseract
+%PY% -c "import PIL, pytesseract, qrcode" >nul 2>nul || %PY% -m pip install --quiet pillow pytesseract qrcode
 where pythonw >nul 2>nul && (start "" pythonw sd_validator.py) || (%PY% sd_validator.py)
