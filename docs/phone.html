@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send a label photo · The Flash Standard</title>
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<style>
+body{margin:0;background:radial-gradient(700px 400px at 80% -10%,#1b2d55 0,transparent 60%),#0a0f1a;color:#e8eef8;font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:26px 18px 40px}
+h1{font-size:25px;margin:6px 0 6px}p{color:#9fb0c9;margin:6px 0}
+.b{display:block;width:100%;padding:22px;border:0;border-radius:18px;font-size:21px;font-weight:800;background:linear-gradient(135deg,#2f7cf6,#2563eb);color:#fff;margin:22px 0 12px;cursor:pointer}
+.b[aria-disabled=true]{opacity:.4;pointer-events:none}
+#st{font-size:18px;min-height:30px;margin-top:8px}.ok{color:#34d07a}.bad{color:#ff7a7a}
+img{max-width:100%;border-radius:14px;margin-top:12px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#ffb340;margin-right:6px;vertical-align:middle}.dot.on{background:#34d07a}
+</style>
+</head>
+<body>
+<img src="assets/logo.svg" alt="" style="width:46px;margin:0">
+<h1>📷 Photo of the SD card label</h1>
+<p>Hold the card close, label facing the camera, in good light. Let the card fill most of the picture.</p>
+<p id="conn"><span class="dot" id="dot"></span><span id="connTxt">Connecting to your computer…</span></p>
+<label class="b" id="snap" aria-disabled="true">📸 Take photo<input id="f" type="file" accept="image/*" capture="environment" hidden></label>
+<div id="st"></div>
+<img id="pv" alt="">
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const target = decodeURIComponent(location.hash.slice(1));
+let conn = null;
+function setConn(ok, txt){ $("dot").classList.toggle("on", ok); $("connTxt").textContent = txt; $("snap").setAttribute("aria-disabled", ok ? "false" : "true"); }
+if (!/^flashstd-[a-z0-9]{8,}$/.test(target)) setConn(false, "Open this page by scanning the QR code on your computer.");
+else if (!window.Peer) setConn(false, "Couldn't load the connection helper. Check your internet and reload.");
+else {
+  const peer = new Peer();
+  peer.on("open", () => {
+    conn = peer.connect(target, {reliable: true});
+    conn.on("open", () => { setConn(true, "Connected to your computer ✔"); conn.send({type: "hello"}); });
+    conn.on("data", d => { if (d && d.type === "ok") $("st").innerHTML = '<span class="ok">✅ Got it! Look at your computer.</span><br><small>You can take another one.</small>'; });
+    conn.on("close", () => setConn(false, "Disconnected. Scan the QR code again."));
+    conn.on("error", e => setConn(false, "Connection problem: " + e.message));
+  });
+  peer.on("error", e => setConn(false, e.type === "peer-unavailable" ? "Your computer's page isn't open anymore. Scan the QR code again." : "Connection problem: " + (e.message || e.type)));
+}
+$("f").onchange = async e => {
+  const file = e.target.files[0]; e.target.value = "";
+  if (!file || !conn || !conn.open) return;
+  $("st").textContent = "Sending…";
+  try {
+    const img = await createImageBitmap(file);
+    const s = Math.min(1, 1800 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", .88));
+    $("pv").src = URL.createObjectURL(blob);
+    conn.send({type: "photo", mime: "image/jpeg", buf: await blob.arrayBuffer()});
+    $("st").textContent = "Sent, waiting for your computer…";
+  } catch (err) { $("st").innerHTML = '<span class="bad">❌ ' + (err.message || err) + "</span>"; }
+};
+</script>
+</body>
+</html>

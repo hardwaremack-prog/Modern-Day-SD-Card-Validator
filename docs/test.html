@@ -60,7 +60,7 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
 <div class="panel">
   <b style="font-size:17px">1 · What does the label say?</b> <span style="color:var(--mut)">(this goes on the card's page if you share)</span>
   <div class="scanbar"><b>🔍 Scan card</b><span style="color:var(--mut);font-size:14px">fill this in automatically:</span>
-    <button class="btn pri" id="scanPhoto">📷 Photo of the label</button><button class="btn" id="scanCam">📸 Webcam</button>
+    <button class="btn pri" id="scanPhone">📱 Use my phone</button><button class="btn" id="scanPhoto">📷 Photo file</button><button class="btn" id="scanCam">📸 Webcam</button>
     <button class="btn" id="scanCard">💾 Read the card</button><span id="scanStatus"></span>
     <input type="file" id="photoIn" accept="image/*" capture="environment" class="hidden"></div>
   <ul id="scanOut" class="hidden"></ul>
@@ -108,6 +108,12 @@ table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px s
 </div>
 
 <div class="panel hidden" id="result"></div>
+<div class="cam" id="phoneBox"><div style="background:#131c2e;border:1px solid #22304a;border-radius:20px;padding:24px 28px;text-align:center;max-width:420px">
+<b style="font-size:20px">📱 Scan this with your phone's camera</b><p style="color:#9fb0c9;margin:6px 0 14px">Then take a photo of the SD card label. It comes straight back to this page.</p>
+<div id="qrBox" style="background:#fff;border-radius:14px;padding:10px;display:inline-block;min-width:240px;min-height:240px"></div>
+<p id="phoneSt" style="color:#4ea1ff;font-weight:700;margin:14px 0 4px">Setting up…</p>
+<p style="color:#8d9bb3;font-size:13px;margin:0 0 14px">Works over the internet, so the phone doesn't need to be on the same Wi-Fi. The photo goes straight from your phone to this page.</p>
+<button class="btn" id="phoneClose">Done</button></div></div>
 <div class="cam" id="camBox"><video id="camVid" autoplay playsinline></video><div class="row"><button class="btn pri" id="camSnap">📸 Snap</button><button class="btn" id="camClose">Cancel</button></div>
 <span style="color:#c9d6ea">Hold the card close to the camera, label facing it, nice and bright.</span></div>
 
@@ -442,6 +448,38 @@ $("scanCard").onclick = async () => {
   sOut("A browser can't read the card's size or chip ID. Add a photo of the label (or use the free app) to fill in more.");
   sStat("Done ✔"); fill(f);
 };
+
+/* ---------- use my phone: QR code + peer-to-peer photo transfer ---------- */
+function loadScript(src){ return new Promise((ok, bad) => { if ([...document.scripts].some(x => x.src === src)) return ok(); const sc = document.createElement("script"); sc.src = src; sc.onload = ok; sc.onerror = () => bad(new Error("couldn't load " + src.split("/")[4])); document.head.appendChild(sc); }); }
+let phonePeer = null;
+$("scanPhone").onclick = async () => {
+  $("phoneBox").classList.add("on");
+  if (phonePeer && !phonePeer.destroyed) return;
+  $("phoneSt").textContent = "Setting up…"; $("qrBox").innerHTML = "";
+  try { await Promise.all([loadScript("https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"), loadScript("https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js")]); }
+  catch (e) { $("phoneSt").textContent = "Couldn't load the phone helper (" + e.message + "). Use 'Photo file' instead."; return; }
+  const id = "flashstd-" + [...crypto.getRandomValues(new Uint8Array(12))].map(b => "abcdefghijkmnpqrstuvwxyz23456789"[b % 32]).join("");
+  phonePeer = new Peer(id);
+  phonePeer.on("open", () => {
+    const url = new URL("phone.html#" + id, location.href).href;
+    const qr = qrcode(0, "M"); qr.addData(url); qr.make();
+    $("qrBox").innerHTML = qr.createSvgTag({cellSize: 6, margin: 2, scalable: true}).replace("<svg ", '<svg style="width:240px;height:240px" ');
+    $("phoneSt").textContent = "Waiting for your phone…";
+  });
+  phonePeer.on("connection", conn => {
+    conn.on("open", () => { $("phoneSt").textContent = "📱 Phone connected. Take the photo on your phone."; });
+    conn.on("data", d => {
+      if (!d || d.type !== "photo") return;
+      const blob = new Blob([d.buf], {type: d.mime || "image/jpeg"});
+      conn.send({type: "ok"});
+      $("phoneSt").textContent = "✅ Photo received! Reading the label…";
+      setTimeout(() => $("phoneBox").classList.remove("on"), 900);
+      scanImage(URL.createObjectURL(blob));
+    });
+  });
+  phonePeer.on("error", e => { $("phoneSt").textContent = "Connection problem (" + (e.type || e.message) + "). Try again, or use 'Photo file'."; phonePeer.destroy(); });
+};
+$("phoneClose").onclick = () => $("phoneBox").classList.remove("on");
 
 /* ---------- share (same fingerprint as the app: sorted keys, ASCII-escaped) ---------- */
 function canon(o){ const s = {}; Object.keys(o).filter(k => k !== "check").sort().forEach(k => s[k] = o[k]); return JSON.stringify(s).replace(/[\u0080-￿]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")); }
