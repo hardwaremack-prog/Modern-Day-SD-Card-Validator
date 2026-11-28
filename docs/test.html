@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test your SD card in the browser · The Flash Standard</title>
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<style>
+:root{--bg:#0a0f1a;--card:#131c2e;--line:#22304a;--fg:#e8eef8;--mut:#8d9bb3;--acc:#4ea1ff;--good:#34d07a;--bad:#ff5a5a;--warn:#ffb340;--r:16px}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1000px 500px at 85% -10%,#1b2d55 0,transparent 60%),var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:1100px;margin:auto;padding:0 20px 60px}
+nav{display:flex;align-items:center;gap:18px;padding:16px 0}nav .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;color:var(--fg)}nav .brand img{width:30px}nav .sp{flex:1}nav a.l{color:var(--mut);font-weight:600}
+h1{font-size:40px;margin:22px 0 6px;letter-spacing:-1px}p.lead{color:#c3cee0;font-size:17px;margin:0 0 22px;max-width:760px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px;margin-bottom:16px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:20px}.grid2>div{min-width:0}
+.form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+label{display:flex;flex-direction:column;gap:5px;color:var(--mut);font-size:13px;font-weight:600}
+input,select{background:#0d1424;border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:10px 12px;font-size:15px}
+input[type=color]{padding:3px;height:42px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 20px;border-radius:12px;font-weight:700;border:1px solid var(--line);background:#17233b;color:var(--fg);cursor:pointer;font-size:15px}
+.btn:hover{background:#1e2d4b}.btn.pri{background:linear-gradient(135deg,#2f7cf6,#2563eb);border-color:#3b82f6}.btn.red{background:#5d1a1a;border-color:#7f2a2a}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:6px 0 16px}
+.st{background:#0f1729;border:1px solid var(--line);border-radius:14px;padding:12px 14px;color:var(--mut)}
+.st b{color:var(--fg);display:block}.st.on{border-color:#3b82f6;background:#13213d}.st.done{border-color:#1f6e43}.st.done b::after{content:" ✔";color:var(--good)}
+.live{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}
+.live div{background:#0d1424;border-radius:12px;padding:10px 14px}.live span{color:var(--mut);font-size:12px;display:block}.live b{font-size:21px}
+.prog{height:12px;background:#0d1424;border-radius:9px;overflow:hidden}.prog i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2f7cf6,#34d07a);transition:width .3s}
+canvas{width:100%;height:220px;background:#0b0f19;border-radius:12px;margin-top:12px}
+.note{background:#162238;border:1px solid #2a3f66;border-radius:12px;padding:12px 14px;color:#c9d6ea;margin:12px 0}
+.warnbox{background:#33240f;border:1px solid #6b4a17;border-radius:12px;padding:14px;color:#ffd9a0}
+.big{font-size:26px;font-weight:800}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse}td{padding:7px 8px;border-bottom:1px solid var(--line)}td:first-child{color:var(--mut);width:190px}
+.hidden{display:none}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.opt{display:flex;gap:16px;flex-wrap:wrap;color:#c3cee0;margin-top:12px}.opt label{flex-direction:row;align-items:center;color:#c3cee0;font-weight:500;font-size:14px}
+#preview svg{width:100%}
+@media(max-width:820px){.form{grid-template-columns:1fr 1fr}.grid2{grid-template-columns:1fr}#preview{display:none}.steps,.live{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav><a class="brand" href="./"><img src="assets/logo.svg" alt="">The Flash Standard</a><span class="sp"></span><a class="l" href="./#cards">Cards</a><a class="l" href="./#join">Get the app</a></nav>
+
+<h1>🧪 Test your SD card right here</h1>
+<p class="lead">No install needed. This page fills your card's free space with unique data, then reads every bit back. It shows the <b>real capacity</b>, the <b>real speeds</b>, and whether the card is <b>fake</b>. Your own files on the card are not touched.</p>
+
+<div id="unsupported" class="warnbox hidden">
+  <b>This browser can't write to SD cards.</b> Use <b>Google Chrome</b> or <b>Microsoft Edge</b> on a computer (Windows, Mac, Linux or Raspberry Pi). Phones, Firefox and Safari don't allow it. You can also <a href="./#join">install the free app</a>, which is the most accurate way.
+</div>
+
+<div id="app">
+<div class="panel">
+  <b style="font-size:17px">1 · What does the label say?</b> <span style="color:var(--mut)">(this goes on the card's page if you share)</span>
+  <div class="grid2" style="margin-top:12px">
+    <div>
+      <div class="form">
+        <label>Brand<input id="brand" placeholder="SanDisk"></label>
+        <label>Model / line<input id="model" placeholder="Extreme"></label>
+        <label>Size on label (GB)<input id="gb" type="number" min="1" placeholder="128"></label>
+        <label>Speed mark<select id="cls"></select></label>
+        <label>App class<select id="appc"><option value="">None / unknown</option><option>A1</option><option>A2</option></select></label>
+        <label>Card color<input id="color" type="color" value="#1f2a44"></label>
+        <label>Bought at<input id="store" placeholder="Amazon, Walmart…"></label>
+        <label>Price paid<input id="price" placeholder="$12.99"></label>
+      </div>
+      <div class="opt">
+        <label><input type="radio" name="mode" value="full" checked>&nbsp;Full test, every bit of free space (can be shared)</label>
+        <label><input type="radio" name="mode" value="quick">&nbsp;Quick test, first&nbsp;<input id="qgb" type="number" value="2" min="1" style="width:70px;padding:5px 8px">&nbsp;GB (not shared)</label>
+        <label><input type="checkbox" id="cleanup" checked>&nbsp;Delete test files when done</label>
+      </div>
+    </div>
+    <div id="preview"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="steps"><div class="st on" id="s1"><b>Fill the card</b>Writes unique test data</div><div class="st" id="s2"><b>Re-insert it</b>So we read the card, not memory</div><div class="st" id="s3"><b>Check every bit</b>Reads it all back</div></div>
+  <div id="ctl" class="row">
+    <button class="btn pri" id="go">💾 Pick my SD card &amp; start</button>
+    <button class="btn red hidden" id="stop">■ Stop</button>
+    <span style="color:var(--mut)">Chrome will ask to let this page edit the folder. Pick the SD card itself (or a folder on it) and press <b>Allow</b>.</span>
+  </div>
+  <div id="reinsert" class="note hidden">
+    <b style="font-size:17px">✋ Step 2: re-insert the card</b><br>
+    Writing is done (<span id="wroteTxt"></span>). Now <b>safely eject</b> the SD card, <b>pull it out</b>, and <b>put it back in</b>. This clears your computer's memory of the data, so the next step reads the real card. That's what catches fakes.<br><br>
+    <button class="btn pri" id="verifyBtn">🔍 It's back in: pick the card again &amp; check</button>
+    <button class="btn" id="skipBtn" title="The result can't be shared">Skip (less accurate)</button>
+  </div>
+  <div class="prog" style="margin-top:14px"><i id="bar"></i></div>
+  <div class="live">
+    <div><span>Doing</span><b id="phase">Ready</b></div><div><span>Speed now</span><b id="speed">–</b></div>
+    <div><span>Done</span><b id="done">–</b></div><div><span>Bad data</span><b id="errs">0 MB</b></div>
+  </div>
+  <canvas id="graph" width="1000" height="220"></canvas>
+</div>
+
+<div class="panel hidden" id="result"></div>
+
+<div class="note">💡 <b>Tips.</b> Bigger cards take a while (roughly 15–60 min for 64 GB). Keep this tab open and the computer awake. Speeds measured in a browser are close but not perfect. The <a href="./#join">free app</a> measures them exactly and also does the A1/A2 test.</div>
+</div>
+</div>
+
+<script>
+const REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator", PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/";
+const MiB = 1048576, CHUNK = MiB, FILE_CHUNKS = 64, FILE_BYTES = CHUNK * FILE_CHUNKS, DIR = "SDValidator_WebTest";
+const M1 = 0x56445344, M2 = 0x31424557; // "DSDV" "WEB1"
+const CLAIMS = {"Unknown":0,"Class 2":2,"Class 4":4,"Class 6":6,"Class 10":10,"U1":10,"U3":30,"V6":6,"V10":10,"V30":30,"V60":60,"V90":90};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const r1 = v => Math.round(v * 10) / 10, r2 = v => Math.round(v * 100) / 100;
+const human = b => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(0) + " MB";
+Object.keys(CLAIMS).forEach(k => $("cls").insertAdjacentHTML("beforeend", `<option>${k}</option>`));
+if (!window.showDirectoryPicker || !window.isSecureContext) { $("unsupported").classList.remove("hidden"); $("app").style.opacity = .35; $("go").disabled = true; }
+
+/* ---------- card picture ---------- */
+function hex2rgb(h){h=/^#[0-9a-f]{6}$/i.test(h)?h:"#1f2a44";return [1,3,5].map(i=>parseInt(h.slice(i,i+2),16));}
+function shade(rgb,f){return "rgb("+rgb.map(v=>Math.max(0,Math.min(255,Math.round(v*f)))).join(",")+")";}
+const fmtGB = g => !g ? "?? GB" : g >= 1000 ? (g / 1000) + "TB" : g + "GB";
+function cardSVG(c, ribbon){
+  const rgb=hex2rgb(c.color), lum=.299*rgb[0]+.587*rgb[1]+.114*rgb[2], ink=lum>150?"#19191e":"#f5f5fa", panel=lum<150?shade(rgb,1.28):shade(rgb,.92);
+  let pads="";for(let i=0;i<8;i++)pads+=`<rect x="${62+i*36}" y="58" width="24" height="70" rx="4" fill="#d6ac46" stroke="#a07828"/>`;
+  const badges=[];const cl=c.claimed_class||"";if(cl.startsWith("Class"))badges.push("C"+cl.split(" ")[1]);else if(cl&&cl!=="Unknown")badges.push(cl);if(c.claimed_app)badges.push(c.claimed_app);
+  let bx=260-(badges.length*84-14)/2,b="";badges.forEach(t=>{b+=`<rect x="${bx}" y="476" width="70" height="52" rx="9" fill="none" stroke="${ink}" stroke-width="4"/><text x="${bx+35}" y="512" font-size="28" font-weight="800" text-anchor="middle" fill="${ink}">${esc(t)}</text>`;bx+=84;});
+  const brand=esc((c.brand||"Brand").slice(0,14)),size=fmtGB(c.labeled_gb),bs=Math.min(48,380/Math.max(1,brand.length*.62)),ss=Math.min(108,380/Math.max(1,size.length*.62));
+  const type=!c.labeled_gb?"":c.labeled_gb<=2?"SD":c.labeled_gb<=32?"SDHC":c.labeled_gb<=2048?"SDXC":"SDUC";
+  const rib=ribbon?`<rect x="52" y="578" width="416" height="62" rx="12" fill="${ribbon[1]}"/><text x="260" y="620" font-size="30" font-weight="800" text-anchor="middle" fill="#fff">${esc(ribbon[0])}</text>`:"";
+  return `<svg viewBox="0 0 520 700" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,Arial,sans-serif"><path d="M40 40H380L480 140V660H40Z" fill="${shade(rgb,1)}" stroke="${shade(rgb,.55)}" stroke-width="5" stroke-linejoin="round"/>${pads}<rect x="28" y="200" width="14" height="80" fill="${shade(rgb,.7)}"/><rect x="24" y="210" width="20" height="30" rx="3" fill="#e6e6e6"/><rect x="62" y="160" width="396" height="400" rx="18" fill="${panel}"/><text x="260" y="236" font-size="${bs}" font-weight="800" text-anchor="middle" fill="${ink}">${brand}</text><text x="260" y="270" font-size="22" text-anchor="middle" fill="${ink}" opacity=".85">${esc((c.model||"").slice(0,26))}</text><text x="260" y="${330+ss*.6}" font-size="${ss}" font-weight="900" text-anchor="middle" fill="${ink}">${size}</text><text x="260" y="452" font-size="32" font-weight="800" text-anchor="middle" fill="${ink}">${type}</text>${b}${rib}</svg>`;
+}
+function meta(){ return {brand:$("brand").value.trim(), model:$("model").value.trim(), labeled_gb:+$("gb").value||0, claimed_class:$("cls").value, claimed_app:$("appc").value, color:$("color").value, bought_at:$("store").value.trim(), price:$("price").value.trim()}; }
+function preview(){ $("preview").innerHTML = cardSVG(meta()); }
+["brand","model","gb","cls","appc","color"].forEach(id => $(id).addEventListener("input", preview)); preview();
+
+/* ---------- test pattern ---------- */
+function chunkData(session, idx){
+  const u = new Uint32Array(CHUNK / 4);
+  u[0] = M1; u[1] = M2; u[2] = session; u[3] = idx;
+  let s = (session ^ Math.imul(idx + 1, 0x9E3779B1)) >>> 0 || 1;
+  let a = s, b = Math.imul(s, 1664525) + 1013904223 >>> 0 || 7, c = 0x2545F491, d = idx ^ 0x5bd1e995;
+  for (let i = 4; i < u.length; i++) {          // xorshift128
+    let t = a ^ (a << 11); a = b; b = c; c = d; d = (d ^ (d >>> 19) ^ (t ^ (t >>> 8))) >>> 0; u[i] = d;
+  }
+  return u;
+}
+function popcnt(x){ x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24; }
+
+/* ---------- live view ---------- */
+let W = [], R = [], BAD = [], planTotal = 1, stopFlag = false, T0 = 0;
+function draw(){
+  const cv = $("graph"), g = cv.getContext("2d"), w = cv.width = cv.clientWidth * devicePixelRatio, h = cv.height = 220 * devicePixelRatio, s = devicePixelRatio;
+  g.clearRect(0, 0, w, h);
+  const top = Math.max(10, Math.ceil(Math.max(1, ...W.map(p => p[1]), ...R.map(p => p[1])) / 10) * 10), L = 44 * s, B = 22 * s;
+  const X = p => L + (w - L - 10 * s) * p / Math.max(planTotal, 1), Y = v => 10 * s + (h - B - 10 * s) * (1 - v / top);
+  g.font = `${11 * s}px system-ui`; g.fillStyle = "#8d9bb3"; g.strokeStyle = "#1d2636";
+  for (let i = 0; i <= 5; i++) { const v = top * i / 5; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w, Y(v)); g.stroke(); g.fillText(v.toFixed(0), 6 * s, Y(v) + 4 * s); }
+  g.fillText("MB/s", 6 * s, h - 6 * s); g.fillStyle = "#7a2020"; BAD.forEach(p => g.fillRect(X(p), 10 * s, Math.max(1, s), h - B - 10 * s));
+  [[W, "#4ea1ff"], [R, "#34d07a"]].forEach(([pts, col]) => { if (pts.length < 2) return; g.strokeStyle = col; g.lineWidth = 2 * s; g.beginPath(); pts.forEach(([p, v], i) => i ? g.lineTo(X(p), Y(v)) : g.moveTo(X(p), Y(v))); g.stroke(); });
+}
+function live(phase, speed, doneTxt, frac){ $("phase").textContent = phase; if (speed != null) $("speed").textContent = speed.toFixed(1) + " MB/s"; if (doneTxt) $("done").textContent = doneTxt; if (frac != null) $("bar").style.width = (Math.min(1, frac) * 100).toFixed(1) + "%"; draw(); }
+function stepUI(n){ ["s1","s2","s3"].forEach((id, i) => { $(id).classList.toggle("on", i === n - 1); $(id).classList.toggle("done", i < n - 1); }); }
+
+/* ---------- the test ---------- */
+let S = null; // state
+async function pickDir(){
+  const root = await showDirectoryPicker({id: "sdcard", mode: "readwrite", startIn: "desktop"});
+  if (root.name === DIR) return {root: null, dir: root};
+  return {root, dir: await root.getDirectoryHandle(DIR, {create: true})};
+}
+$("go").onclick = async () => {
+  const m = meta();
+  if (!m.brand || !m.labeled_gb) { alert("Please type at least the brand and the size printed on the card."); return; }
+  let picked;
+  try { picked = await pickDir(); } catch (e) { if (e.name !== "AbortError") alert("Couldn't open that folder: " + e.message + "\n\nIf Chrome says it contains system files, make a new folder on the SD card and pick that folder instead."); return; }
+  const quick = document.querySelector("input[name=mode]:checked").value === "quick";
+  S = {meta: m, quick, limit: quick ? (+$("qgb").value || 2) * 1e9 : Infinity, session: crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 || 1,
+       picked, files: [], written: 0, wtime: 0, wwin: [], rtime: 0, rwin: [], read: 0, good: 0, bad: 0, bits: 0, alias: 0, stale: 0, blank: 0, unread: 0, firstBad: null, reinsert: false};
+  W = []; R = []; BAD = []; stopFlag = false; T0 = performance.now(); $("errs").textContent = "0 MB"; $("result").classList.add("hidden");
+  $("go").disabled = true; $("stop").classList.remove("hidden"); stepUI(1);
+  try { await writePhase(); } catch (e) { alert("Writing stopped: " + e.message); }
+  $("stop").classList.add("hidden");
+  if (stopFlag && !S.written) { $("go").disabled = false; live("Stopped", null, null, 0); return; }
+  $("wroteTxt").textContent = human(S.written) + " written";
+  $("reinsert").classList.remove("hidden"); $("ctl").classList.add("hidden"); stepUI(2);
+  live("Waiting for you", null, null, .5);
+};
+$("stop").onclick = () => { stopFlag = true; live("Stopping…"); };
+
+async function clearOld(dir){ for await (const [name] of dir.entries()) if (/^SDW_\d+\.dat$|^manifest\.json$/.test(name)) await dir.removeEntry(name).catch(() => {}); }
+async function writePhase(){
+  const dir = S.picked.dir; await clearOld(dir);
+  const mf = await (await dir.getFileHandle("manifest.json", {create: true})).createWritable();
+  await mf.write(JSON.stringify({app: "Modern Day SD Card Validator (web)", session: S.session, chunk: CHUNK, fileChunks: FILE_CHUNKS, started: new Date().toISOString()})); await mf.close();
+  planTotal = isFinite(S.limit) ? S.limit : (S.meta.labeled_gb * 0.93e9);
+  let idx = 0, fileNo = 0, full = false;
+  while (!stopFlag && !full && idx * CHUNK + CHUNK <= S.limit) {
+    fileNo++; const name = `SDW_${String(fileNo).padStart(5, "0")}.dat`;
+    let ws;
+    try { ws = await (await dir.getFileHandle(name, {create: true})).createWritable({keepExistingData: false}); }
+    catch (e) { full = true; break; }
+    const start = idx, t0 = performance.now(); let ok = true, n = 0;
+    try {
+      for (let k = 0; k < FILE_CHUNKS && !stopFlag && (idx + k + 1) * CHUNK <= S.limit; k++) { await ws.write(chunkData(S.session, idx + k)); n++; }
+      await ws.close();
+    } catch (e) { ok = false; full = true; try { await ws.abort(); } catch (_) {} await dir.removeEntry(name).catch(() => {}); }
+    if (!ok || !n) break;
+    const dt = (performance.now() - t0) / 1000; idx += n;
+    S.files.push({name, start, n}); S.written = idx * CHUNK; S.wtime += dt;
+    const sp = n * CHUNK / 1e6 / dt; S.wwin.push(sp); W.push([S.written, sp]);
+    if (S.written > planTotal) planTotal = S.written * 1.05;
+    live("Writing", sp, human(S.written), S.written / planTotal * .5);
+  }
+  if (!isFinite(S.limit)) planTotal = S.written;
+  S.full = full; S.writeEnd = performance.now();
+}
+$("verifyBtn").onclick = () => verify(true);
+$("skipBtn").onclick = () => { if (confirm("Without re-inserting, your computer may answer from its memory instead of the card, so a fake card can slip through. The result won't be shareable. Skip anyway?")) verify(false); };
+async function verify(reinserted){
+  let dir = S.picked.dir;
+  if (reinserted) {
+    try { dir = (await pickDir()).dir; } catch (e) { if (e.name !== "AbortError") alert("Couldn't open it: " + e.message); return; }
+    let mf; try { mf = JSON.parse(await (await (await dir.getFileHandle("manifest.json")).getFile()).text()); } catch (e) { alert("That doesn't look like the same card (no test files found). Pick the SD card again."); return; }
+    if (mf.session !== S.session) { alert("Those test files are from a different test. Pick the card you just tested."); return; }
+  }
+  S.reinsert = reinserted; S.picked.dir = dir;
+  $("reinsert").classList.add("hidden"); $("ctl").classList.remove("hidden"); $("go").disabled = true; $("stop").classList.remove("hidden"); stepUI(3);
+  stopFlag = false;
+  for (const f of S.files) {
+    if (stopFlag) break;
+    let file; try { file = await (await dir.getFileHandle(f.name)).getFile(); } catch (e) { file = null; }
+    const t0 = performance.now(); let tio = 0;
+    for (let k = 0; k < f.n; k++) {
+      const i = f.start + k; let got = null;
+      const a = performance.now();
+      try { if (file && (k + 1) * CHUNK <= file.size) got = new Uint32Array(await file.slice(k * CHUNK, (k + 1) * CHUNK).arrayBuffer()); } catch (e) { got = null; }
+      tio += performance.now() - a;
+      const exp = chunkData(S.session, i);
+      let same = !!got;
+      if (got) for (let j = 0; j < exp.length; j++) if (got[j] !== exp[j]) { same = false; break; }
+      if (same) { S.good++; continue; }
+      S.bad++; if (S.firstBad === null) S.firstBad = i * CHUNK; BAD.push(i * CHUNK);
+      if (!got) { S.unread++; S.bits += CHUNK * 8; }
+      else {
+        let bits = 0, zero = true, ff = true; for (let j = 0; j < exp.length; j++) { bits += popcnt((got[j] ^ exp[j]) >>> 0); if (got[j]) zero = false; if (got[j] !== 0xFFFFFFFF) ff = false; }
+        S.bits += bits;
+        if (got[0] === M1 && got[1] === M2 && got[2] === S.session && got[3] !== i) S.alias++;
+        else if (got[0] === M1 && got[1] === M2 && got[2] !== S.session) S.stale++;
+        else if (zero || ff) S.blank++;
+      }
+      $("errs").textContent = S.bad + " MB"; $("errs").className = "bad";
+    }
+    const sp = f.n * CHUNK / 1e6 / (tio / 1000 || 1e-3); S.rtime += tio / 1000; S.read += f.n * CHUNK; S.rwin.push(sp); R.push([(f.start + f.n) * CHUNK, sp]);
+    live("Checking every bit", sp, human(S.read) + " of " + human(S.written), .5 + S.read / S.written * .5);
+  }
+  $("stop").classList.add("hidden");
+  S.stopped = stopFlag; S.duration = (performance.now() - T0) / 1000;
+  if ($("cleanup").checked) { try { if (S.picked.root) await S.picked.root.removeEntry(DIR, {recursive: true}); else await clearOld(dir); } catch (e) {} }
+  finish();
+}
+
+/* ---------- verdict ---------- */
+function speedRating(v){ for (const [l, n] of [[90,"V90"],[60,"V60"],[30,"U3 / V30"],[10,"Class 10 / U1 / V10"],[6,"Class 6 / V6"],[4,"Class 4"],[2,"Class 2"]]) if (v >= l) return n; return "Below Class 2"; }
+function finish(){
+  const m = S.meta, wAvg = S.wtime ? S.written / 1e6 / S.wtime : 0, rAvg = S.rtime ? S.read / 1e6 / S.rtime : 0;
+  const ws = S.wwin.filter(x => x > 0).sort((a, b) => a - b), rs = S.rwin.filter(x => x > 0).sort((a, b) => a - b);
+  const wSus = ws.length > 20 ? ws[Math.floor(ws.length * .05)] : (ws[0] || 0);
+  const totalChunks = S.written / CHUNK, fb = S.firstBad === null ? null : S.firstBad / CHUNK;
+  const fake = S.bad > 0 && (S.alias > 0 || (fb > 0 && S.bad >= (totalChunks - fb) * .98 && totalChunks - fb > 8));
+  const coverage = S.written / (S.written + FILE_BYTES);
+  const fullTest = !S.quick && !S.stopped && S.reinsert && S.full !== undefined && S.read >= S.written && coverage >= .95;
+  let verdict, grade, score, notes = [];
+  if (S.bad) {
+    grade = "F"; score = 0;
+    if (fake) { verdict = `FAKE CARD - real capacity about ${(S.firstBad / 1e9).toFixed(1)} GB`; notes.push("Data written past the real capacity was lost or looped back to the start. This is a counterfeit-capacity card."); }
+    else { verdict = "FAIL - data errors found"; notes.push(`${S.bad} MB came back wrong (${S.bits.toLocaleString()} flipped bits). Don't trust this card with anything important.`); }
+  } else if (S.stopped) { verdict = "INCOMPLETE - test was stopped"; grade = "?"; score = null; }
+  else {
+    score = 100;
+    if (S.quick) notes.push(`Quick test: only ${human(S.written)} was checked, so a fake card could still slip by.`);
+    else notes.push(`All ${human(S.written)} of free space was written and read back perfectly.`);
+    const need = CLAIMS[m.claimed_class] || 0;
+    if (need) { if (wSus < need) { const r = wSus / need; score -= r < .5 ? 35 : r < .8 ? 20 : 8; notes.push(`Sustained write ${wSus.toFixed(1)} MB/s is below what ${m.claimed_class} promises (${need} MB/s).`); } else notes.push(`Meets its ${m.claimed_class} claim (${wSus.toFixed(1)} MB/s sustained).`); }
+    grade = score >= 90 ? "A" : score >= 80 ? "B" : score >= 65 ? "C" : score >= 50 ? "D" : "F";
+    verdict = S.quick ? "PASS (quick test)" : "PASS - every bit verified";
+  }
+  if (!S.reinsert) notes.push("The card wasn't re-inserted before checking, so this result is less certain and can't be shared.");
+  const ribbon = grade === "F" ? [verdict.split(" - ")[0], "#c62828"] : grade === "?" ? ["STOPPED", "#666"] : ["PASS · Grade " + grade, grade <= "B" ? "#22924f" : "#d88a1a"];
+  const os = /Windows/.test(navigator.userAgent) ? "Windows" : /CrOS/.test(navigator.userAgent) ? "ChromeOS" : /Mac/.test(navigator.userAgent) ? "Mac" : "Linux";
+  const gbv = m.labeled_gb;
+  S.payload = {
+    schema: 1, app: "Modern Day SD Card Validator", app_version: "web-1.0", source: "web", test_id: crypto.randomUUID().replace(/-/g, ""),
+    tested_on: new Date().toISOString().slice(0, 10), brand: m.brand.slice(0, 40), model: m.model.slice(0, 40), labeled_gb: gbv,
+    claimed_class: m.claimed_class, claimed_app: m.claimed_app, color: m.color, bought_at: m.bought_at.slice(0, 40), price: m.price.slice(0, 20),
+    card_type: !gbv ? "" : gbv <= 2 ? "SD" : gbv <= 32 ? "SDHC" : gbv <= 2048 ? "SDXC" : "SDUC", chip_maker: "", chip_name: "", chip_date: "", reader: "", os, fs_type: "",
+    shows_gb: r2((S.written + FILE_BYTES) / 1e9), free_gb: r2((S.written + FILE_BYTES) / 1e9), written_gb: r2(S.written / 1e9), verified_gb: r2(S.good * CHUNK / 1e9),
+    coverage: Math.round(coverage * 1e4) / 1e4, bad_mib: S.bad, bit_errors: S.bits, fake, real_gb: fake ? r2(S.firstBad / 1e9) : 0,
+    write_avg: r1(wAvg), write_sustained: r1(wSus), write_min: r1(ws[0] || 0), write_max: r1(ws[ws.length - 1] || 0),
+    read_avg: r1(rAvg), read_min: r1(rs[0] || 0), read_max: r1(rs[rs.length - 1] || 0), iops_read: 0, iops_write: 0, app_rating: "Not tested",
+    speed_rating: speedRating(wSus), passes: S.stopped ? 0 : 1, duration_min: r1(S.duration / 60), verdict, grade, score, full_test: fullTest, mode: S.quick ? "quick" : "full"
+  };
+  const cls = grade === "F" ? "bad" : grade === "A" || grade === "B" ? "good" : "warn";
+  const rows = [["Verified good", human(S.good * CHUNK)], ["Bad data", `${S.bad} MB (${S.bits.toLocaleString()} bit errors)`],
+    ...(fake ? [["Real capacity", `<b class="bad">about ${(S.firstBad / 1e9).toFixed(1)} GB</b>`]] : []),
+    ["Write speed", `avg <b>${wAvg.toFixed(1)}</b> MB/s · sustained ${wSus.toFixed(1)} · min ${(ws[0] || 0).toFixed(1)} · max ${(ws[ws.length - 1] || 0).toFixed(1)}`],
+    ["Read speed", `avg <b>${rAvg.toFixed(1)}</b> MB/s · min ${(rs[0] || 0).toFixed(1)} · max ${(rs[rs.length - 1] || 0).toFixed(1)}`],
+    ["Measured class", speedRating(wSus)], ["Time", new Date(S.duration * 1000).toISOString().slice(11, 19)]];
+  $("result").innerHTML = `<div class="grid2"><div><div class="big ${cls}">${esc(verdict)}</div><div class="${cls}" style="margin-bottom:10px">Grade ${grade}${score != null ? ` (score ${score}/100)` : ""}</div>
+    <ul>${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul><table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
+    <div class="row" style="margin-top:16px">${fullTest ? `<button class="btn pri" id="shareBtn">⬆ Share with The Flash Standard</button>` : `<span style="color:var(--mut)">Only full tests with the card re-inserted can be shared.</span>`}
+    <button class="btn" id="saveBtn">💾 Save result</button><button class="btn" onclick="location.reload()">🔁 Test another card</button></div></div><div>${cardSVG(m, ribbon)}</div></div>`;
+  $("result").classList.remove("hidden"); $("result").scrollIntoView({behavior: "smooth"});
+  live("Done", null, null, 1); $("go").disabled = false;
+  if ($("shareBtn")) $("shareBtn").onclick = share;
+  $("saveBtn").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(S.payload, null, 1)], {type: "application/json"})); a.download = `sd-card-${(m.brand + "-" + m.labeled_gb + "GB").replace(/[^\w-]+/g, "_")}.json`; a.click(); };
+}
+
+/* ---------- share (same fingerprint as the app: sorted keys, ASCII-escaped) ---------- */
+function canon(o){ const s = {}; Object.keys(o).filter(k => k !== "check").sort().forEach(k => s[k] = o[k]); return JSON.stringify(s).replace(/[\u0080-￿]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")); }
+async function check(o){ const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canon(o))); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 16); }
+async function share(){
+  const p = S.payload; p.check = await check(p);
+  const size = p.labeled_gb + " GB", word = p.verdict.split(" - ")[0];
+  const title = `[card-result] ${p.brand} ${p.model} ${size} - ${word} (grade ${p.grade})`.replace(/\s+/g, " ");
+  const body = `Sent from the **Flash Standard web tester** after a **full bit-by-bit test** (card re-inserted before checking).\n\n` +
+    `👉 Just press **Create**. A bot checks the result and adds it to the [community card database](${PAGE}) within a minute or two.\n\n` +
+    `**${p.brand} ${p.model} ${size}** · ${p.verdict} · grade ${p.grade}  \nWrite ${p.write_avg} MB/s · Read ${p.read_avg} MB/s · verified ${p.verified_gb} GB · bad ${p.bad_mib} MiB\n\n` +
+    "Please don't edit the block below - edited results are rejected.\n\n```json\n" + JSON.stringify(p, null, 1) + "\n```\n";
+  window.open(`https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`, "_blank");
+}
+</script>
+</body>
+</html>

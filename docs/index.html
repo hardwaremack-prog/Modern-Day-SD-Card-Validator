@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Flash Standard · real SD card results from real people</title>
+<meta name="description" content="Community SD card database. Every result is a full bit-by-bit test: real capacity, real speeds, fake cards caught. No ads, no sponsors.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<style>
+:root{--bg:#0a0f1a;--bg2:#0f1626;--card:#131c2e;--line:#22304a;--fg:#e8eef8;--mut:#8d9bb3;--acc:#4ea1ff;--good:#34d07a;--bad:#ff5a5a;--warn:#ffb340;--r:16px}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#1b2d55 0,transparent 60%),radial-gradient(900px 500px at -10% 10%,#13324a 0,transparent 55%),var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:1180px;margin:auto;padding:0 20px}
+nav{display:flex;align-items:center;gap:18px;padding:16px 0}
+nav .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;color:var(--fg)}
+nav .brand img{width:30px}nav .sp{flex:1}nav a.l{color:var(--mut);font-weight:600}nav a.l:hover{color:var(--fg);text-decoration:none}
+.hero{display:grid;grid-template-columns:1.25fr .75fr;gap:40px;align-items:center;padding:46px 0 30px}
+.hero h1{font-size:54px;line-height:1.05;margin:0 0 14px;letter-spacing:-1.5px}
+.hero h1 span{background:linear-gradient(90deg,#4ea1ff,#34d07a);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p.lead{font-size:19px;color:#c3cee0;margin:0 0 24px;max-width:620px}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:26px}
+.pill{background:#15213a;border:1px solid var(--line);color:#b9c6dc;padding:5px 12px;border-radius:99px;font-size:13px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 20px;border-radius:12px;font-weight:700;border:1px solid var(--line);background:#17233b;color:var(--fg);cursor:pointer;font-size:15px}
+.btn:hover{text-decoration:none;background:#1e2d4b}.btn.pri{background:linear-gradient(135deg,#2f7cf6,#2563eb);border-color:#3b82f6}.btn.pri:hover{filter:brightness(1.1)}
+.btns{display:flex;gap:10px;flex-wrap:wrap}
+.heroart{position:relative;height:330px}
+.heroart svg{position:absolute;width:190px;filter:drop-shadow(0 20px 30px #0008);transition:transform .4s}
+.heroart svg:nth-child(1){left:0;top:40px;transform:rotate(-12deg)}
+.heroart svg:nth-child(2){left:110px;top:0;transform:rotate(4deg);z-index:2}
+.heroart svg:nth-child(3){left:220px;top:60px;transform:rotate(14deg)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:10px 0 40px}
+.stat{background:linear-gradient(180deg,#141f35,#111a2c);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px}
+.stat b{display:block;font-size:30px;letter-spacing:-.5px}.stat span{color:var(--mut);font-size:13px}
+h2{font-size:28px;margin:46px 0 6px;letter-spacing:-.5px}h2+p.sub{color:var(--mut);margin:0 0 20px}
+.alert{display:flex;gap:14px;align-items:center;background:linear-gradient(90deg,#3a1218,#1d1220);border:1px solid #5d1f28;border-radius:var(--r);padding:14px 18px;margin-bottom:10px;overflow:auto}
+.alert .t{font-weight:800;color:#ff8a8a;white-space:nowrap}.alert .items{display:flex;gap:10px}
+.alert .it{background:#2a0f16;border:1px solid #5d1f28;padding:5px 11px;border-radius:99px;font-size:13px;white-space:nowrap;cursor:pointer}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0 18px}
+.controls input,.controls select{background:#0d1424;border:1px solid var(--line);color:var(--fg);border-radius:11px;padding:11px 14px;font-size:15px}
+.controls input{flex:1;min-width:220px}
+.chip{background:#121b2d;border:1px solid var(--line);color:var(--mut);padding:8px 14px;border-radius:99px;cursor:pointer;font-weight:600;font-size:13px}
+.chip.on{background:#1d3157;color:var(--fg);border-color:#3b5d99}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(262px,1fr));gap:16px}
+.cm{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;cursor:pointer;transition:transform .15s,border-color .15s;display:flex;flex-direction:column;gap:10px}
+.cm:hover{transform:translateY(-3px);border-color:#3b5d99}
+.cm .top{display:flex;gap:14px}.cm .top svg{width:74px;flex:none}
+.cm h3{margin:0;font-size:17px;line-height:1.25}.cm .m{color:var(--mut);font-size:13px}
+.tag{display:inline-block;font-weight:800;font-size:12px;padding:3px 9px;border-radius:7px;margin-top:6px}
+.tag.good{background:#123522;color:#6ef0a6}.tag.bad{background:#3d1218;color:#ff8a8a}.tag.warn{background:#3d2a10;color:#ffc56e}
+.bars{display:grid;grid-template-columns:44px 1fr 66px;gap:5px 8px;align-items:center;font-size:12.5px;color:var(--mut)}
+.bar{height:8px;background:#0b1220;border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;border-radius:9px}
+.cm .foot{display:flex;justify-content:space-between;color:var(--mut);font-size:12.5px;border-top:1px solid var(--line);padding-top:9px}
+.empty{background:var(--card);border:1px dashed #33476b;border-radius:var(--r);padding:44px;text-align:center;color:#b9c6dc}
+.empty b{display:block;font-size:22px;color:var(--fg);margin-bottom:6px}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:600;font-size:13px}tr:hover td{background:#0f1729}
+.tbl{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:auto}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.step{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px}
+.step .n{width:34px;height:34px;border-radius:50%;background:#1d3157;display:grid;place-items:center;font-weight:800;margin-bottom:10px}
+.step h3{margin:0 0 6px}.step p{color:#b9c6dc;margin:0}
+.code{position:relative;background:#070b13;border:1px solid var(--line);border-radius:12px;padding:13px 92px 13px 15px;font:13.5px/1.5 ui-monospace,Consolas,monospace;color:#bfe3ff;overflow:auto;white-space:nowrap;margin:8px 0 14px}
+.code button{position:absolute;right:8px;top:8px;background:#1d3157;color:var(--fg);border:0;border-radius:8px;padding:6px 12px;cursor:pointer;font-weight:700}
+.honest{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.honest div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;color:#c3cee0}
+.honest b{color:var(--fg)}
+footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
+/* modal */
+.modal{position:fixed;inset:0;background:#000b;display:none;align-items:flex-start;justify-content:center;padding:40px 14px;overflow:auto;z-index:20}
+.modal.on{display:flex}
+.box{background:var(--bg2);border:1px solid var(--line);border-radius:20px;max-width:900px;width:100%;padding:26px;position:relative}
+.box .x{position:absolute;right:16px;top:12px;font-size:28px;color:var(--mut);cursor:pointer;background:none;border:0}
+.box .head{display:flex;gap:22px;align-items:center}.box .head svg{width:130px;flex:none}
+.box h2{margin:0}.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0}
+.kv div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.kv b{display:block;font-size:19px}.kv span{color:var(--mut);font-size:12px}
+.chat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:18px}
+.msg{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}.msg:last-child{border:0}
+.msg img{width:34px;height:34px;border-radius:50%}.msg .who{font-weight:700}.msg .when{color:var(--mut);font-size:12px;margin-left:6px}
+.msg .txt{white-space:pre-wrap;color:#d4ddeb;margin-top:2px}
+@media(max-width:860px){.hero{grid-template-columns:1fr}.heroart{display:none}.hero h1{font-size:40px}.stats{grid-template-columns:repeat(2,1fr)}.steps,.honest{grid-template-columns:1fr}.kv{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <a class="brand" href="#"><img src="assets/logo.svg" alt="">The Flash Standard</a>
+  <span class="sp"></span>
+  <a class="l" href="#cards">Cards</a><a class="l" href="#brands">Brands</a><a class="l" href="test.html">🧪 Test in browser</a><a class="l" href="#join">Add yours</a>
+  <a class="l" id="chatLink" href="#">💬 Community chat</a>
+</nav>
+
+<section class="hero">
+  <div>
+    <h1>Real SD cards.<br><span>Real results.</span></h1>
+    <p class="lead">Flash keeps getting more expensive, and fake cards are everywhere. This page shows what SD cards really hold and how fast they really are, measured by people like you with a <b>full bit-by-bit test</b>.</p>
+    <div class="pills"><span class="pill">✅ Every bit written &amp; read back</span><span class="pill">🕵️ Fake capacity caught</span><span class="pill">🚫 No ads, no sponsors</span><span class="pill">📂 Open data</span></div>
+    <div class="btns"><a class="btn pri" href="test.html">🧪 Test a card now, in your browser</a><a class="btn" href="#join">⬇ Get the free app</a><a class="btn" href="#cards">Browse cards</a><a class="btn" id="chatBtn" href="#">💬 Say hi</a></div>
+  </div>
+  <div class="heroart" id="heroart"></div>
+</section>
+
+<div class="stats">
+  <div class="stat"><b id="sTests">0</b><span>full tests shared</span></div>
+  <div class="stat"><b id="sModels">0</b><span>card models</span></div>
+  <div class="stat"><b id="sFakes" style="color:var(--bad)">0</b><span>fake cards caught</span></div>
+  <div class="stat"><b id="sPeople">0</b><span>people helping</span></div>
+</div>
+
+<div id="fakeAlert"></div>
+
+<h2 id="cards">The cards</h2>
+<p class="sub">Grouped by card model. Click a card for every test, the sellers, and the chat.</p>
+<div class="controls">
+  <input id="q" placeholder="Search brand, model, size, store…">
+  <span class="chip on" data-f="all">All</span><span class="chip" data-f="pass">Passed</span><span class="chip" data-f="fake">Fakes</span><span class="chip" data-f="fail">Errors</span>
+  <select id="sort">
+    <option value="new">Newest</option><option value="tests">Most tested</option><option value="write">Fastest write</option>
+    <option value="read">Fastest read</option><option value="value">Best value ($/GB)</option><option value="size">Biggest</option>
+  </select>
+</div>
+<div class="grid" id="grid"></div>
+
+<h2 id="brands">Brand scoreboard</h2>
+<p class="sub">Averages over every full test. A fake usually says more about the <b>seller</b> than the brand, so check where it was bought.</p>
+<div class="tbl"><table><thead><tr><th>Brand</th><th>Tests</th><th>Passed</th><th>Fakes</th><th>Avg write</th><th>Avg read</th><th>Sold at</th></tr></thead><tbody id="brandRows"></tbody></table></div>
+
+<h2 id="join">Add your card in 3 steps</h2>
+<p class="sub">It's free, it works on Windows and Raspberry Pi, and it never touches your own files.</p>
+<div class="steps">
+  <div class="step"><div class="n">1</div><h3>Open the tester</h3><p><a href="test.html"><b>Test right in Chrome or Edge</b></a> with nothing to install, or use the one-line app installer below for the most accurate speeds.</p></div>
+  <div class="step"><div class="n">2</div><h3>Run a full test</h3><p>Type in what the label says, pick <b>Full test</b>, then press Start. Go get a coffee.</p></div>
+  <div class="step"><div class="n">3</div><h3>Press "Create"</h3><p>Your browser opens a ready-made post. Click <b>Create</b>, and a bot checks it and adds it here.</p></div>
+</div>
+<h3 style="margin:26px 0 0">🪟 Windows 10/11 (paste in PowerShell)</h3>
+<div class="code"><span>irm https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/install_windows.ps1 | iex</span><button>Copy</button></div>
+<h3 style="margin:6px 0 0">🍓 Raspberry Pi / Linux (paste in Terminal)</h3>
+<div class="code"><span>curl -fsSL https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/install_pi.sh | bash</span><button>Copy</button></div>
+<p><a class="btn" href="https://github.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/archive/refs/heads/main.zip">📦 Or download the ZIP</a></p>
+
+<h2>How the data stays honest</h2>
+<p class="sub">Nobody pays to be on this page, and nobody can buy a better score.</p>
+<div class="honest">
+  <div><b>Full tests only.</b> Quick tests can miss fake cards, so the app only lets you share a test that wrote and read back at least 95% of the card.</div>
+  <div><b>Tamper check.</b> Each result carries a fingerprint. If anyone edits the numbers, the bot rejects it.</div>
+  <div><b>Sanity checks.</b> Impossible speeds, sizes that don't add up, or a test that finished too fast all get turned away.</div>
+  <div><b>Everything is public.</b> Every entry links to its submission and the person who sent it. The raw data is in <a href="cards.json">cards.json</a> for anyone to check.</div>
+</div>
+<footer>The Flash Standard · made with <a href="https://github.com/hardwaremack-prog/Modern-Day-SD-Card-Validator">Modern Day SD Card Validator</a> · open data, open source · results are what people measured with their own readers</footer>
+</div>
+
+<div class="modal" id="modal"><div class="box" id="box"></div></div>
+
+<script>
+const REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator";
+const GH = "https://github.com/" + REPO;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = v => (+v || 0);
+const fmtGB = g => g >= 1000 ? (g / 1000).toFixed(g % 1000 ? 1 : 0) + "TB" : (+g).toString().replace(/\.0+$/, "") + "GB";
+const median = a => { a = a.filter(x => x > 0).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : 0; };
+const price = s => { const m = String(s || "").replace(/,/g, "").match(/\d+(\.\d+)?/); return m ? +m[0] : 0; };
+document.getElementById("chatLink").href = document.getElementById("chatBtn").href = GH + "/discussions";
+document.querySelectorAll(".code button").forEach(b => b.onclick = () => { navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = "Copied!"; setTimeout(() => b.textContent = "Copy", 1500); });
+
+function hex2rgb(h){h=/^#[0-9a-f]{6}$/i.test(h)?h:"#1f2a44";return [1,3,5].map(i=>parseInt(h.slice(i,i+2),16));}
+function shade(rgb,f){return "rgb("+rgb.map(v=>Math.max(0,Math.min(255,Math.round(v*f)))).join(",")+")";}
+function cardSVG(c, ribbon){
+  const rgb = hex2rgb(c.color), lum = .299*rgb[0]+.587*rgb[1]+.114*rgb[2], ink = lum>150?"#19191e":"#f5f5fa";
+  const panel = lum<150?shade(rgb,1.28):shade(rgb,.92);
+  let pads=""; for(let i=0;i<8;i++) pads+=`<rect x="${62+i*36}" y="58" width="24" height="70" rx="4" fill="#d6ac46" stroke="#a07828"/>`;
+  const badges=[]; const cl=c.claimed_class||"";
+  if(cl.startsWith("Class")) badges.push("C"+cl.split(" ")[1]); else if(cl&&cl!=="Unknown") badges.push(cl);
+  if(c.claimed_app) badges.push(c.claimed_app);
+  let bx=260-(badges.length*84-14)/2, b="";
+  badges.forEach(t=>{b+=`<rect x="${bx}" y="476" width="70" height="52" rx="9" fill="none" stroke="${ink}" stroke-width="4"/><text x="${bx+35}" y="512" font-size="28" font-weight="800" text-anchor="middle" fill="${ink}">${esc(t)}</text>`;bx+=84;});
+  const brand = esc((c.brand||"?").slice(0,14)), size = fmtGB(num(c.labeled_gb)), bs = Math.min(48, 380/Math.max(1,brand.length*.62)), ss=Math.min(108,380/Math.max(1,size.length*.62));
+  let rib = "";
+  if (ribbon) rib = `<rect x="52" y="578" width="416" height="62" rx="12" fill="${ribbon[1]}"/><text x="260" y="620" font-size="30" font-weight="800" text-anchor="middle" fill="#fff">${esc(ribbon[0])}</text>`;
+  return `<svg viewBox="0 0 520 700" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,Arial,sans-serif">
+  <path d="M40 40H380L480 140V660H40Z" fill="${shade(rgb,1)}" stroke="${shade(rgb,.55)}" stroke-width="5" stroke-linejoin="round"/>
+  ${pads}<rect x="28" y="200" width="14" height="80" fill="${shade(rgb,.7)}"/><rect x="24" y="210" width="20" height="30" rx="3" fill="#e6e6e6"/>
+  <rect x="62" y="160" width="396" height="400" rx="18" fill="${panel}"/>
+  <text x="260" y="236" font-size="${bs}" font-weight="800" text-anchor="middle" fill="${ink}">${brand}</text>
+  <text x="260" y="270" font-size="22" text-anchor="middle" fill="${ink}" opacity=".85">${esc((c.model||"").slice(0,26))}</text>
+  <text x="260" y="${330+ss*.6}" font-size="${ss}" font-weight="900" text-anchor="middle" fill="${ink}">${size}</text>
+  <text x="260" y="452" font-size="32" font-weight="800" text-anchor="middle" fill="${ink}">${esc(c.card_type||"")}</text>${b}${rib}</svg>`;
+}
+function status(g){
+  if (g.fakes) return ["bad", `🚨 ${g.fakes} of ${g.tests.length} were FAKE`, ["FAKE REPORTED","#c62828"]];
+  if (g.fails) return ["warn", `⚠ errors in ${g.fails} of ${g.tests.length}`, ["ERRORS","#d88a1a"]];
+  return ["good", `✔ ${g.tests.length} of ${g.tests.length} passed`, ["REAL ✔","#22924f"]];
+}
+let DATA = [], GROUPS = [], FILTER = "all";
+function group(rows){
+  const m = new Map();
+  rows.forEach(r => {
+    const k = [r.brand, r.model, num(r.labeled_gb)].map(x => String(x).trim().toLowerCase()).join("|");
+    if (!m.has(k)) m.set(k, {key: k, tests: [], brand: r.brand, model: r.model, labeled_gb: r.labeled_gb, color: r.color, claimed_class: r.claimed_class, claimed_app: r.claimed_app, card_type: r.card_type});
+    m.get(k).tests.push(r);
+  });
+  return [...m.values()].map(g => {
+    g.fakes = g.tests.filter(t => t.fake).length;
+    g.fails = g.tests.filter(t => !t.fake && t.bad_mib > 0).length;
+    g.w = median(g.tests.filter(t=>!t.fake).map(t => t.write_avg)) || median(g.tests.map(t=>t.write_avg));
+    g.r = median(g.tests.filter(t=>!t.fake).map(t => t.read_avg)) || median(g.tests.map(t=>t.read_avg));
+    g.newest = g.tests.map(t => t.added || t.tested_on).sort().pop();
+    const pr = g.tests.map(t => price(t.price)).filter(Boolean);
+    g.pgb = pr.length ? median(pr) / num(g.labeled_gb) : Infinity;
+    g.stores = [...new Set(g.tests.map(t => t.bought_at).filter(Boolean))];
+    return g;
+  });
+}
+function render(){
+  const q = document.getElementById("q").value.toLowerCase().trim();
+  const sort = document.getElementById("sort").value;
+  let gs = GROUPS.filter(g => {
+    if (FILTER === "pass" && (g.fakes || g.fails)) return false;
+    if (FILTER === "fake" && !g.fakes) return false;
+    if (FILTER === "fail" && !g.fails) return false;
+    if (!q) return true;
+    return [g.brand, g.model, fmtGB(num(g.labeled_gb)), g.labeled_gb + " gb", ...g.stores, g.claimed_class].join(" ").toLowerCase().includes(q);
+  });
+  const by = {new:(a,b)=>String(b.newest).localeCompare(String(a.newest)), tests:(a,b)=>b.tests.length-a.tests.length, write:(a,b)=>b.w-a.w, read:(a,b)=>b.r-a.r, value:(a,b)=>a.pgb-b.pgb, size:(a,b)=>num(b.labeled_gb)-num(a.labeled_gb)};
+  gs.sort(by[sort]);
+  const maxW = Math.max(100, ...GROUPS.map(g => g.r), ...GROUPS.map(g => g.w));
+  const el = document.getElementById("grid");
+  if (!DATA.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cards here yet. Be the first! 🎉</b>Install the free tester, run a full test on any SD card you own, and press <b>Create</b>.<br><br><a class="btn pri" href="#join">Add the first card</a></div>`; return; }
+  if (!gs.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing matches.</b>Try another search, or test that card and add it!</div>`; return; }
+  el.innerHTML = gs.map((g, i) => { const [cls, txt] = status(g); return `
+    <div class="cm" data-k="${esc(g.key)}">
+      <div class="top">${cardSVG(g)}<div><h3>${esc(g.brand)} ${esc(g.model)}</h3><div class="m">${fmtGB(num(g.labeled_gb))} · ${esc(g.claimed_class || "")} ${esc(g.claimed_app || "")}</div><span class="tag ${cls}">${txt}</span></div></div>
+      <div class="bars"><span>Write</span><div class="bar"><i style="width:${Math.min(100, g.w / maxW * 100)}%;background:var(--acc)"></i></div><b>${g.w.toFixed(1)} MB/s</b>
+      <span>Read</span><div class="bar"><i style="width:${Math.min(100, g.r / maxW * 100)}%;background:var(--good)"></i></div><b>${g.r.toFixed(1)} MB/s</b></div>
+      <div class="foot"><span>🧪 ${g.tests.length} test${g.tests.length > 1 ? "s" : ""}</span><span>${g.pgb < Infinity ? "$" + g.pgb.toFixed(2) + "/GB" : ""}</span><span>💬 chat</span></div>
+    </div>`; }).join("");
+  el.querySelectorAll(".cm").forEach(c => c.onclick = () => openModel(c.dataset.k));
+}
+function brands(){
+  const m = {};
+  DATA.forEach(r => { const b = (r.brand || "?").trim(), k = b.toLowerCase(); (m[k] ||= {name: b, t: 0, p: 0, f: 0, w: [], r: [], s: new Set()}); const x = m[k]; x.t++; if (r.fake) x.f++; else if (!r.bad_mib) x.p++; if (!r.fake) { x.w.push(r.write_avg); x.r.push(r.read_avg); } if (r.bought_at) x.s.add(r.bought_at); });
+  const rows = Object.values(m).sort((a, b) => b.t - a.t);
+  document.getElementById("brandRows").innerHTML = rows.length ? rows.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${x.t}</td><td style="color:var(--good)">${x.p}</td><td style="color:${x.f ? "var(--bad)" : "inherit"}">${x.f}</td><td>${x.w.length ? median(x.w).toFixed(1) + " MB/s" : "–"}</td><td>${x.r.length ? median(x.r).toFixed(1) + " MB/s" : "–"}</td><td>${esc([...x.s].slice(0, 4).join(", "))}</td></tr>`).join("") : `<tr><td colspan="7" style="color:var(--mut)">The scoreboard fills up as people add cards.</td></tr>`;
+}
+function openModel(key){
+  const g = GROUPS.find(x => x.key === key); if (!g) return;
+  const [cls, txt, rib] = status(g);
+  const box = document.getElementById("box");
+  const best = g.tests.filter(t => !t.fake);
+  const newestIssue = g.tests.map(t => t.issue).filter(Boolean).sort((a, b) => b - a)[0];
+  box.innerHTML = `<button class="x" onclick="closeModal()">×</button>
+   <div class="head">${cardSVG(g, rib)}<div><h2>${esc(g.brand)} ${esc(g.model)} ${fmtGB(num(g.labeled_gb))}</h2>
+   <div style="color:var(--mut)">${esc(g.card_type || "")} · label says ${esc(g.claimed_class || "?")} ${esc(g.claimed_app || "")}</div><span class="tag ${cls}">${txt}</span>
+   ${g.stores.length ? `<div style="margin-top:8px;color:#c3cee0">🛒 Bought at: ${g.stores.map(esc).join(", ")}</div>` : ""}</div></div>
+   <div class="kv"><div><b>${g.w.toFixed(1)}</b><span>median write MB/s</span></div><div><b>${g.r.toFixed(1)}</b><span>median read MB/s</span></div>
+   <div><b>${best.length ? median(best.map(t => t.iops_read)) : "–"}</b><span>4K read IOPS</span></div><div><b>${g.tests.length}</b><span>full tests</span></div></div>
+   <div class="tbl"><table><thead><tr><th>Date</th><th>Result</th><th>Real size</th><th>Write</th><th>Read</th><th>Class</th><th>Bought</th><th>By</th></tr></thead><tbody>
+   ${g.tests.map(t => `<tr><td>${esc(t.tested_on)}</td><td style="color:${t.fake ? "var(--bad)" : t.bad_mib ? "var(--warn)" : "var(--good)"}">${esc(t.verdict.split(" - ")[0])} · ${esc(t.grade)}</td>
+   <td>${t.fake ? `<b style="color:var(--bad)">${num(t.real_gb).toFixed(1)} GB</b>` : num(t.shows_gb).toFixed(1) + " GB"}</td><td>${num(t.write_avg).toFixed(1)}</td><td>${num(t.read_avg).toFixed(1)}</td>
+   <td>${esc(t.speed_rating)}${t.source === "web" ? " 🌐" : ""}</td><td>${esc(t.bought_at)} ${esc(t.price)}</td><td>${t.issue ? `<a href="${GH}/issues/${+t.issue}" target="_blank">@${esc(t.submitted_by)}</a>` : esc(t.submitted_by || "")}</td></tr>`).join("")}
+   </tbody></table></div>
+   <div class="chat"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><b style="font-size:17px">💬 Chat about this card</b>
+   ${newestIssue ? `<a class="btn pri" target="_blank" href="${GH}/issues/${+newestIssue}#new_comment_field">Leave a comment</a>` : ""}</div>
+   <div id="msgs" style="margin-top:8px;color:var(--mut)">Loading comments…</div></div>`;
+  document.getElementById("modal").classList.add("on");
+  history.replaceState(null, "", "#card=" + encodeURIComponent(key));
+  loadComments(g.tests.map(t => t.issue).filter(Boolean).sort((a, b) => b - a).slice(0, 6));
+}
+async function loadComments(issues){
+  const box = document.getElementById("msgs");
+  if (!issues.length) { box.textContent = "No chat yet."; return; }
+  try {
+    const all = (await Promise.all(issues.map(n => fetch(`https://api.github.com/repos/${REPO}/issues/${+n}/comments?per_page=50`).then(r => r.ok ? r.json() : [])))).flat()
+      .filter(c => c.user && c.user.type !== "Bot" && !/\[bot\]$/.test(c.user.login)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    box.innerHTML = all.length ? all.map(c => `<div class="msg"><img src="${esc(c.user.avatar_url)}&s=68" alt=""><div><span class="who">${esc(c.user.login)}</span><span class="when">${esc(c.created_at.slice(0, 10))}</span><div class="txt">${esc(c.body)}</div></div></div>`).join("")
+      : "No comments yet. Be the first to say how this card worked for you!";
+  } catch (e) { box.textContent = "Couldn't load comments right now. Open the card's GitHub thread to read them."; }
+}
+function closeModal(){ document.getElementById("modal").classList.remove("on"); history.replaceState(null, "", location.pathname); }
+document.getElementById("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
+document.getElementById("q").oninput = render; document.getElementById("sort").onchange = render;
+document.querySelectorAll(".chip").forEach(c => c.onclick = () => { document.querySelectorAll(".chip").forEach(x => x.classList.remove("on")); c.classList.add("on"); FILTER = c.dataset.f; render(); });
+document.getElementById("heroart").innerHTML = [
+  {brand:"REAL", model:"", labeled_gb:64, color:"#2563eb", claimed_class:"U3", card_type:"SDXC"},
+  {brand:"TESTED", model:"", labeled_gb:128, color:"#c4122f", claimed_class:"V30", claimed_app:"A2", card_type:"SDXC"},
+  {brand:"FAKE?", model:"", labeled_gb:1000, color:"#e7c21b", claimed_class:"Class 10", card_type:"SDXC"}].map((c, i) => cardSVG(c, [["PASS ✔","#22924f"],["PASS ✔","#22924f"],["CAUGHT","#c62828"]][i])).join("");
+
+fetch("cards.json?" + Date.now()).then(r => r.json()).catch(() => []).then(rows => {
+  DATA = Array.isArray(rows) ? rows : [];
+  GROUPS = group(DATA);
+  document.getElementById("sTests").textContent = DATA.length;
+  document.getElementById("sModels").textContent = GROUPS.length;
+  document.getElementById("sFakes").textContent = DATA.filter(r => r.fake).length;
+  document.getElementById("sPeople").textContent = new Set(DATA.map(r => r.submitted_by)).size;
+  const fakes = DATA.filter(r => r.fake).slice(0, 8);
+  if (fakes.length) {
+    document.getElementById("fakeAlert").innerHTML = `<div class="alert"><span class="t">🚨 Latest fakes</span><div class="items">${fakes.map(f => `<span class="it" data-k="${esc([f.brand, f.model, num(f.labeled_gb)].map(x => String(x).trim().toLowerCase()).join("|"))}">${esc(f.brand)} ${fmtGB(num(f.labeled_gb))} → really ${num(f.real_gb).toFixed(0)} GB${f.bought_at ? " · " + esc(f.bought_at) : ""}</span>`).join("")}</div></div>`;
+    document.querySelectorAll(".alert .it").forEach(x => x.onclick = () => openModel(x.dataset.k));
+  }
+  render(); brands();
+  const m = location.hash.match(/^#card=(.+)/); if (m) openModel(decodeURIComponent(m[1]));
+});
+</script>
+</body>
+</html>
