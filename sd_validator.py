@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.7"
+VERSION = "1.8"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -2823,6 +2823,54 @@ def record_test(catalog, res, meta, info, photos=(), now=None, host=None):
     return rid, row, verdict, grade, score, notes
 
 
+def update_record(catalog, rid, fields, new_photos=(), photos_keep=None):
+    """Applies edits (name, label, color, notes, photos) to a saved test, then redoes its verdict, picture and report."""
+    r = dict(catalog.get(rid))
+    r.update(fields)
+    res = json.loads(r.get("result_json") or "{}")
+    info = json.loads(r.get("card_info_json") or "{}")
+    meta = {k: r.get(k) or "" for k in ("nickname", "brand", "model", "claimed_class", "claimed_app", "color", "notes",
+                                         "bought_at", "price")}
+    meta["labeled_gb"] = float(r.get("labeled_gb") or 0)
+    photos = list(row_photos(r) if photos_keep is None else photos_keep)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    for n, src in enumerate(new_photos, 1):
+        dst = os.path.join(PHOTO_DIR, f"{stamp}_{rid}_photo{n}" + (".jpg" if HAVE_PIL else os.path.splitext(src)[1]))
+        try:
+            if HAVE_PIL:
+                im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
+                im.thumbnail((1400, 1400)); im.save(dst, quality=88)
+            else:
+                shutil.copy2(src, dst)
+            photos.append(dst)
+        except Exception:
+            pass
+    upd = dict(fields)
+    upd.update(photos_json=json.dumps(photos), photo_path=photos[0] if photos else None)
+    if res.get("write"):
+        verdict, grade, score, notes = judge(res, meta)
+        upd.update(verdict=verdict, grade=grade, score=score,
+                   card_type=card_type_for(meta["labeled_gb"] or res.get("fs_total", 0) / 1e9))
+        if HAVE_PIL:
+            art = r.get("art_path") or os.path.join(PHOTO_DIR, f"{stamp}_{rid}_card.png")
+            try:
+                make_card_art(meta, verdict, grade, out=art)
+                upd["art_path"] = art
+            except Exception:
+                pass
+        catalog.update(rid, **upd)
+        r.update(upd)
+        rp = r.get("report_path") or os.path.join(REPORT_DIR, f"{stamp}_{rid}.html")
+        try:
+            build_report(r, res, meta, info, notes, catalog.history(meta["nickname"], r.get("cid") or "", r.get("card_uid") or ""), rp)
+            if rp != r.get("report_path"):
+                catalog.update(rid, report_path=rp)
+        except Exception:
+            pass
+    else:
+        catalog.update(rid, **upd)
+
+
 def import_ram_results(catalog):
     """Adds tests done in Pi RAM test mode (saved on the boot card) to the catalog. Returns how many were new."""
     bd = boot_dir()
@@ -3162,6 +3210,7 @@ class App(tk.Tk if tk else object):
         self.det_txt = tk.Text(det, width=30, height=14, bg="#0d1220", fg=FG, relief="flat", wrap="word", padx=8, pady=6)
         self.det_txt.pack(fill="both", expand=True, pady=8)
         bb = ttk.Frame(det, style="Panel.TFrame"); bb.pack(fill="x")
+        ttk.Button(det, text="✏ Edit details & photos", style="Go.TButton", command=self.edit_entry).pack(fill="x", pady=(0, 6), before=bb)
         ttk.Button(bb, text="Open report", command=self.open_entry_report).pack(side="left")
         ttk.Button(bb, text="Retest", command=self.retest).pack(side="left", padx=4)
         ttk.Button(bb, text="⬆ Share", command=lambda: self.sel() and self.share(self.sel()["id"], ask=True)).pack(side="left")
@@ -3653,9 +3702,9 @@ class App(tk.Tk if tk else object):
         if new:
             self.refresh_catalog(select=new[-1])
             self.nb.select(self.tab_cat)
-            messagebox.showinfo(APP, f"Added {len(new)} card test(s) from RAM test mode to your catalog."
-                                     + ("\n\nThey were destructive whole-card tests, so you can share them with the public "
-                                        "database (Share button)." if new else ""))
+            messagebox.showinfo(APP, f"Added {len(new)} card test(s) from RAM test mode to your catalog.\n\n"
+                                     "Pick one and press '✏ Edit details & photos' to add pictures, the label info, where you "
+                                     "bought it and notes. Then you can share it with the public database (⬆ Share).")
 
     def pi_ram_mode(self):
         st = sd_slot_state()
@@ -4108,6 +4157,12 @@ class App(tk.Tk if tk else object):
         elif t == "phone_opened":
             if getattr(self, "phone_status", None):
                 self.phone_status.configure(text="📱 Phone connected - take the photo on your phone")
+        elif t == "phone_photo" and getattr(self, "_edit_photo_cb", None):
+            try:
+                self._edit_photo_cb(m["path"])
+                self.phone_status.configure(text="✅ Photo received! Added to the card you're editing.")
+            except Exception:
+                self._edit_photo_cb = None
         elif t == "phone_photo":
             self.photos.append(m["path"]); self.photo_src = m["path"]
             self._gidx["pic"] = len(self.photos) - 1
@@ -4444,6 +4499,156 @@ class App(tk.Tk if tk else object):
             t.insert("end", f"\nTested {len(hist)} times:\n")
             for h in hist:
                 t.insert("end", f"  {h['tested_at']}  {h['grade']}  W {(h['write_avg'] or 0):.0f} R {(h['read_avg'] or 0):.0f}\n")
+
+    def edit_entry(self):
+        r = self.sel()
+        if not r:
+            messagebox.showinfo(APP, "Pick a card in the list first (under My cards).")
+            return
+        r = dict(r); rid = r["id"]
+        w = tk.Toplevel(self); w.title("Edit card"); w.configure(bg=PANEL); w.transient(self)
+        w.columnconfigure(1, weight=1)
+        tk.Label(w, text=f"✏ {r['nickname'] or r['brand'] or 'Card'}", bg=PANEL, fg=FG, font=("TkDefaultFont", 14, "bold"),
+                 anchor="w").grid(row=0, column=0, columnspan=2, sticky="we", padx=16, pady=(14, 2))
+        tk.Label(w, text=f"Tested {r['tested_at']}  ·  {r['verdict']}  ·  test results can't be changed, only the card's details.",
+                 bg=PANEL, fg=MUTED, anchor="w", wraplength=760, justify="left").grid(row=1, column=0, columnspan=2, sticky="we", padx=16)
+        # ---- photos (left)
+        pf = tk.Frame(w, bg=PANEL); pf.grid(row=2, column=0, sticky="n", padx=(16, 8), pady=10)
+        cv = tk.Canvas(pf, width=260, height=320, bg="#0d1220", highlightthickness=0); cv.pack()
+        keep = list(row_photos(r)); new = []
+        idx = {"i": 0}
+        refs = {}
+
+        def items():
+            return keep + new
+
+        def draw():
+            cv.delete("all")
+            its = items()
+            if not its:
+                cv.create_text(130, 160, text="No photos yet.\nAdd one below.", fill=MUTED, justify="center")
+                return
+            idx["i"] %= len(its)
+            try:
+                im = ImageOps.exif_transpose(Image.open(its[idx["i"]])).convert("RGB"); im.thumbnail((260, 300))
+                refs["im"] = ImageTk.PhotoImage(im)
+                cv.create_image(130, 150, image=refs["im"])
+            except Exception:
+                cv.create_text(130, 150, text=os.path.basename(its[idx["i"]]), fill=MUTED)
+            cv.create_text(130, 312, text=f"{idx['i'] + 1} / {len(its)}", fill=MUTED)
+            if len(its) > 1:
+                for x, d in ((14, -1), (246, 1)):
+                    pts = (x - 8 * d, 150, x + 6 * d, 138, x + 6 * d, 162)
+                    tag = f"arr{d}"
+                    cv.create_polygon(*pts, fill="#ffffff", outline="", tags=tag)
+                    cv.tag_bind(tag, "<Button-1>", lambda e, d=d: (idx.update(i=idx["i"] + d), draw()))
+
+        def add_files():
+            ps = filedialog.askopenfilenames(parent=w, title="Photos of the SD card",
+                                             filetypes=[("Pictures", "*.jpg *.jpeg *.png *.gif *.bmp *.webp *.heic"), ("All", "*.*")])
+            for p in ps:
+                new.append(p)
+            if ps:
+                idx["i"] = len(items()) - 1; draw()
+
+        def add_phone_path(p):
+            new.append(p); idx["i"] = len(items()) - 1; draw(); w.lift()
+
+        def from_phone():
+            self._edit_photo_cb = add_phone_path
+            self.phone_photo()
+
+        def remove():
+            its = items()
+            if not its:
+                return
+            p = its[idx["i"]]
+            (keep if p in keep else new).remove(p)
+            draw()
+
+        def read_label():
+            its = items()
+            if not its:
+                messagebox.showinfo(APP, "Add a photo of the label first.", parent=w); return
+            p = its[idx["i"]]
+            text, note = ocr_photo(p)
+            found = parse_label_text(text) if text else {}
+            col = photo_color(p)
+            got = []
+            for k in ("brand", "model"):
+                if found.get(k) and not V[k].get().strip():
+                    V[k].set(found[k]); got.append(k)
+            if found.get("labeled_gb"):
+                V["labeled_gb"].set(f"{found['labeled_gb']:g}"); got.append("size")
+            if found.get("claimed_class") and V["claimed_class"].get() in ("", "Unknown"):
+                V["claimed_class"].set(found["claimed_class"]); got.append("speed mark")
+            if found.get("claimed_app") and not V["claimed_app"].get():
+                V["claimed_app"].set(found["claimed_app"]); got.append("A1/A2")
+            if col:
+                color["c"] = col; cbtn.configure(bg=col); got.append("color")
+            messagebox.showinfo(APP, ("Filled in: " + ", ".join(got)) if got else (note or "Couldn't read the label in that photo."), parent=w)
+        rowb = tk.Frame(pf, bg=PANEL); rowb.pack(fill="x", pady=(8, 0))
+        ttk.Button(rowb, text="📁 Add photo", command=add_files).pack(side="left", fill="x", expand=True)
+        ttk.Button(rowb, text="📱 From phone", command=from_phone).pack(side="left", fill="x", expand=True, padx=4)
+        rowc = tk.Frame(pf, bg=PANEL); rowc.pack(fill="x", pady=(4, 0))
+        ttk.Button(rowc, text="🔍 Read label", command=read_label).pack(side="left", fill="x", expand=True)
+        ttk.Button(rowc, text="🗑 Remove", command=remove).pack(side="left", fill="x", expand=True, padx=4)
+        # ---- details (right)
+        ff = tk.Frame(w, bg=PANEL); ff.grid(row=2, column=1, sticky="new", padx=(8, 16), pady=10)
+        V = {}
+        fields = (("Nickname", "nickname"), ("Brand", "brand"), ("Model / line", "model"), ("Size on label (GB)", "labeled_gb"),
+                  ("Bought at", "bought_at"), ("Price paid", "price"))
+        for i, (txt, k) in enumerate(fields):
+            tk.Label(ff, text=txt, bg=PANEL, fg=FG, anchor="w").grid(row=i, column=0, sticky="w", pady=3)
+            val = r.get(k)
+            V[k] = tk.StringVar(value=(f"{val:g}" if k == "labeled_gb" and val else (val or "")))
+            ttk.Entry(ff, textvariable=V[k], width=34).grid(row=i, column=1, sticky="we", pady=3)
+        n = len(fields)
+        tk.Label(ff, text="Label speed", bg=PANEL, fg=FG, anchor="w").grid(row=n, column=0, sticky="w", pady=3)
+        V["claimed_class"] = tk.StringVar(value=r.get("claimed_class") or "Unknown")
+        ttk.Combobox(ff, textvariable=V["claimed_class"], values=CLAIM_OPTIONS, state="readonly", width=18).grid(row=n, column=1, sticky="w")
+        tk.Label(ff, text="App class", bg=PANEL, fg=FG, anchor="w").grid(row=n + 1, column=0, sticky="w", pady=3)
+        V["claimed_app"] = tk.StringVar(value=r.get("claimed_app") or "")
+        ttk.Combobox(ff, textvariable=V["claimed_app"], values=APP_OPTIONS, state="readonly", width=18).grid(row=n + 1, column=1, sticky="w")
+        tk.Label(ff, text="Card color", bg=PANEL, fg=FG, anchor="w").grid(row=n + 2, column=0, sticky="w", pady=3)
+        color = {"c": r.get("color") or "#1f2a44"}
+
+        def pick():
+            from tkinter import colorchooser
+            c = colorchooser.askcolor(color["c"], parent=w)[1]
+            if c:
+                color["c"] = c; cbtn.configure(bg=c)
+        cbtn = tk.Button(ff, text="      ", bg=color["c"], relief="flat", width=6, command=pick); cbtn.grid(row=n + 2, column=1, sticky="w", pady=3)
+        tk.Label(ff, text="Notes", bg=PANEL, fg=FG, anchor="nw").grid(row=n + 3, column=0, sticky="nw", pady=3)
+        notes = tk.Text(ff, width=34, height=5, bg="#0d1220", fg=FG, insertbackground=FG, relief="flat", wrap="word")
+        notes.insert("1.0", r.get("notes") or ""); notes.grid(row=n + 3, column=1, sticky="we", pady=3)
+        ff.columnconfigure(1, weight=1)
+        bf = tk.Frame(w, bg=PANEL); bf.grid(row=3, column=0, columnspan=2, sticky="we", padx=16, pady=(4, 16))
+
+        def close():
+            self._edit_photo_cb = None
+            w.destroy()
+
+        def save():
+            try:
+                gb = float(V["labeled_gb"].get().replace(",", ".").lower().replace("gb", "").strip() or 0)
+            except ValueError:
+                messagebox.showerror(APP, "The size on the label should be a number, like 64.", parent=w); return
+            app = V["claimed_app"].get()
+            f = {k: V[k].get().strip() for k in ("nickname", "brand", "model", "bought_at", "price", "claimed_class")}
+            f.update(labeled_gb=gb, claimed_app=app if app in ("A1", "A2") else "", color=color["c"],
+                     notes=notes.get("1.0", "end").strip())
+            try:
+                update_record(self.catalog, rid, f, new_photos=list(new), photos_keep=list(keep))
+            except Exception as e:
+                messagebox.showerror(APP, f"Couldn't save: {e}", parent=w); return
+            close()
+            self.refresh_catalog(select=rid)
+            self.show_entry()
+        ttk.Button(bf, text="💾 Save", style="Go.TButton", command=save).pack(side="right")
+        ttk.Button(bf, text="Cancel", command=close).pack(side="right", padx=8)
+        w.protocol("WM_DELETE_WINDOW", close)
+        draw()
 
     def open_entry_report(self):
         pr = self.sel_public()
