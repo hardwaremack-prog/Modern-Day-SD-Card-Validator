@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.3"
+VERSION = "2.4"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -3648,8 +3648,14 @@ class App(tk.Tk if tk else object):
         canvas.bind("<ButtonPress-1>", press, add="+")
         canvas.bind("<B1-Motion>", move, add="+")
         canvas.bind("<ButtonRelease-1>", lambda e: canvas.configure(cursor=""), add="+")
+        def dbl(e):
+            # quick clicks on ◀ ▶ count as a double-click: those should just keep flipping, not open the big view
+            hit = canvas.find_overlapping(e.x - 2, e.y - 2, e.x + 2, e.y + 2)
+            if any(t.endswith(("_prev", "_next")) or t.startswith("arr") for i in hit for t in canvas.gettags(i)):
+                return "break"
+            self.view_photo(key)
         if viewer:
-            canvas.bind("<Double-Button-1>", lambda e: self.view_photo(key))
+            canvas.bind("<Double-Button-1>", dbl)
 
     def view_photo(self, key):
         """Big window for the photo that's showing, with the same zoom."""
