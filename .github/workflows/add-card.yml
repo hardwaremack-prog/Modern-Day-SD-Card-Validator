@@ -47,12 +47,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MSG: ${{ steps.check.outputs.message }}
           NUM: ${{ github.event.issue.number }}
+          CLOSE: ${{ steps.check.outputs.close }}
           REASON: ${{ steps.check.outputs.status == 'ok' && 'completed' || 'not planned' }}
         run: |
-          gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY" --body "$MSG"
-          if [ "${{ steps.check.outputs.close }}" = "yes" ] && [ "$(gh issue view "$NUM" --repo "$GITHUB_REPOSITORY" --json state -q .state)" = "OPEN" ]; then
-            gh issue close "$NUM" --repo "$GITHUB_REPOSITORY" --reason "$REASON"
+          # GitHub sometimes hiccups for a second: try a few times, and never fail the run over the reply
+          for i in 1 2 3; do
+            gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY" --body "$MSG" && break
+            sleep 5
+          done
+          if [ "$CLOSE" = "yes" ]; then
+            for i in 1 2 3; do
+              gh issue close "$NUM" --repo "$GITHUB_REPOSITORY" --reason "$REASON" && break
+              sleep 5
+            done
           fi
+          exit 0
 
   # chat messages posted from the website: tidy them away (closed posts still take replies)
   chat:
