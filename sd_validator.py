@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.8"
+VERSION = "1.9"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -2143,7 +2143,7 @@ def build_ram_image(out_path, log=lambda s: None):
             elves.append(os.path.realpath(lib))
     try:
         kver = os.uname().release
-        for name in ("fat", "vfat", "nls_cp437", "nls_ascii", "nls_iso8859-1"):
+        for name in ("fat", "vfat", "nls_cp437", "nls_ascii", "nls_iso8859-1", "evdev"):
             for p in glob.glob(f"/lib/modules/{kver}/kernel/**/{name}.ko*", recursive=True):
                 add(p, "/sdv/mod/" + os.path.basename(p))
     except Exception:
@@ -2197,11 +2197,11 @@ def _umount(tgt):
     _libc().umount2(tgt.encode(), 0)
 
 
-def _load_fat_modules():
+def _load_fat_modules(names=("fat", "vfat", "nls_cp437", "nls_ascii", "nls_iso8859-1")):
     import ctypes, lzma, platform
     nr = {"aarch64": 105, "armv7l": 128, "armv6l": 128, "x86_64": 175}.get(platform.machine(), 105)
     libc = _libc()
-    for name in ("fat", "vfat", "nls_cp437", "nls_ascii", "nls_iso8859-1"):
+    for name in names:
         for ext in (".ko", ".ko.xz"):
             p = f"/sdv/mod/{name}{ext}"
             if os.path.exists(p):
@@ -2210,6 +2210,62 @@ def _load_fat_modules():
                     data = lzma.decompress(data)
                 buf = ctypes.create_string_buffer(data, len(data))
                 libc.syscall(nr, buf, ctypes.c_ulong(len(data)), b"")
+
+
+class _Keys:
+    """Reads key presses from any keyboard (Pi 400/500 built-in or USB) without a desktop."""
+    ENTER, YES, NO, T, ESC, SPACE = (28, 96), (21,), (49,), (20,), (1,), (57,)
+
+    def __init__(self, sim=None):
+        self.sim, self.fds = sim, []
+        self.fmt = "llHHi"; self.sz = struct.calcsize(self.fmt)
+        if sim:
+            return
+        try:
+            _load_fat_modules(("evdev",))
+        except Exception:
+            pass
+        self.rescan()
+
+    def rescan(self):
+        if self.sim:
+            return
+        have = {p for p, _ in self.fds}
+        try:
+            for n in sorted(os.listdir("/dev/input")):
+                p = "/dev/input/" + n
+                if n.startswith("event") and p not in have:
+                    try:
+                        self.fds.append((p, os.open(p, os.O_RDONLY | os.O_NONBLOCK)))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def read(self):
+        """Key codes pressed since last call."""
+        out = []
+        if self.sim:
+            kp = os.path.join(self.sim, "keys.txt")
+            if os.path.exists(kp):
+                out = [int(x) for x in open(kp).read().split()]
+                os.remove(kp)
+            return out
+        for p, fd in list(self.fds):
+            while True:
+                try:
+                    data = os.read(fd, self.sz * 32)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    self.fds.remove((p, fd)); break
+                if not data:
+                    break
+                for i in range(0, len(data) - self.sz + 1, self.sz):
+                    _, _, typ, code, val = struct.unpack(self.fmt, data[i:i + self.sz])
+                    if typ == 1 and val == 1:
+                        out.append(code)
+        return out
 
 
 class _Led:
@@ -2364,7 +2420,7 @@ class _RamScreen:
 def ram_mode_main(sim=None):
     """Runs as the whole system (PID 1) in RAM test mode."""
     sim = sim or os.environ.get("SDV_SIM_DIR")
-    scr, led = _RamScreen(sim), _Led(sim)
+    scr, led, keys = _RamScreen(sim), _Led(sim), _Keys(sim)
     mono0 = time.monotonic()
 
     def slot():
@@ -2439,6 +2495,40 @@ def ram_mode_main(sim=None):
         st = wait(True)
         cid = (st.get("sd_cid") or "").lower()
         if boot_cid and cid == boot_cid:
+            keys.rescan(); keys.read()                      # forget old key presses
+            led.set("slow")
+            keep_going, t_end = False, time.monotonic() + 20
+            while True:
+                left = int(t_end - time.monotonic() + 0.99)
+                if left <= 0:
+                    break
+                scr.show("Any more cards to test?", [
+                    f"You've tested {len(results)} card(s) this session.",
+                    "More to test?  Take the boot card back out (or press T).",
+                    "All done?  Press ENTER, or just wait.",
+                    f"Saving and restarting in {left} seconds…"],
+                    color=scr.ACC, card=boot_card, results=results,
+                    footer="Take the boot card out to keep testing  ·  ENTER = finish now")
+                ks = []
+                for _ in range(4):
+                    time.sleep(0.25)
+                    ks += keys.read()
+                    if not slot().get("present"):
+                        keep_going = True
+                        break
+                    if any(k in keys.ENTER + keys.YES for k in ks) or any(k in keys.T + keys.NO + keys.ESC for k in ks):
+                        break
+                if keep_going or any(k in keys.T + keys.NO + keys.ESC for k in ks):
+                    keep_going = True
+                    break
+                if any(k in keys.ENTER + keys.YES for k in ks):
+                    break
+            if keep_going:
+                if slot().get("present"):
+                    scr.show("OK, let's keep testing", ["Take the boot card out, then insert the next card to test."],
+                             color=scr.GOOD, card=boot_card, results=results, footer="Take out the boot card")
+                    wait(False)
+                continue
             led.set("on")
             scr.show("Boot card found: saving results", [f"Saving {len(results)} result(s) onto your boot card…"],
                      color=scr.ACC, card=boot_card)
@@ -2871,6 +2961,56 @@ def update_record(catalog, rid, fields, new_photos=(), photos_keep=None):
         catalog.update(rid, **upd)
 
 
+def auto_crop_box(im):
+    """Finds the SD card in a photo: the biggest thing that stands out from the background.
+    Returns (left, top, right, bottom) in the picture's pixels, or None."""
+    if not HAVE_PIL:
+        return None
+    from PIL import ImageChops, ImageFilter
+    sm = im.convert("RGB").copy(); sm.thumbnail((220, 220))
+    W, H = sm.size
+    if W < 20 or H < 20:
+        return None
+    px = sm.load()
+    edge = [px[x, y] for x in range(W) for y in (0, 1, H - 2, H - 1)] + [px[x, y] for y in range(H) for x in (0, 1, W - 2, W - 1)]
+    bg = tuple(sorted(c[i] for c in edge)[len(edge) // 2] for i in range(3))
+    diff = ImageChops.difference(sm.filter(ImageFilter.GaussianBlur(1)), Image.new("RGB", sm.size, bg))
+    r, g, b = diff.split()
+    d = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    # how much the border itself varies (shadows, uneven light) sets the threshold
+    dpx = d.load()
+    bvals = sorted(dpx[x, y] for x in range(W) for y in (0, H - 1)) + sorted(dpx[x, y] for y in range(H) for x in (0, W - 1))
+    bvals.sort()
+    thr = max(28, bvals[int(len(bvals) * 0.9)] + 12)
+    mask = d.point(lambda v: 255 if v > thr else 0).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(5))
+    m = mask.load()
+    seen = bytearray(W * H)
+    best = None
+    for sy in range(H):
+        for sx in range(W):
+            if m[sx, sy] and not seen[sy * W + sx]:
+                stack = [(sx, sy)]; seen[sy * W + sx] = 1
+                n = 0; x0 = x1 = sx; y0 = y1 = sy
+                while stack:
+                    x, y = stack.pop(); n += 1
+                    x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+                    for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                        if 0 <= nx < W and 0 <= ny < H and m[nx, ny] and not seen[ny * W + nx]:
+                            seen[ny * W + nx] = 1; stack.append((nx, ny))
+                if not best or n > best[0]:
+                    best = (n, x0, y0, x1, y1)
+    if not best:
+        return None
+    n, x0, y0, x1, y1 = best
+    area = (x1 - x0 + 1) * (y1 - y0 + 1)
+    if n < W * H * 0.02 or area > W * H * 0.97:
+        return None
+    sc = im.width / W
+    pad = 0.04 * max(x1 - x0, y1 - y0)
+    return (max(0, int((x0 - pad) * sc)), max(0, int((y0 - pad) * sc)),
+            min(im.width, int((x1 + 1 + pad) * sc)), min(im.height, int((y1 + 1 + pad) * sc)))
+
+
 def import_ram_results(catalog):
     """Adds tests done in Pi RAM test mode (saved on the boot card) to the catalog. Returns how many were new."""
     bd = boot_dir()
@@ -3054,7 +3194,9 @@ class App(tk.Tk if tk else object):
         self.cam_btn = ttk.Button(pic, text="Webcam snap", command=self.webcam)
         self.cam_btn.pack(fill="x", pady=(4, 0))
         ttk.Button(pic, text="📱 Phone photo", command=self.phone_photo).pack(fill="x", pady=(4, 0))
-        ttk.Button(pic, text="Clear photo", command=self.clear_photo).pack(fill="x", pady=(4, 0))
+        prow = ttk.Frame(pic, style="Panel.TFrame"); prow.pack(fill="x", pady=(4, 0))
+        ttk.Button(prow, text="✂ Crop", width=7, command=self.crop_test_photo).pack(side="left", fill="x", expand=True)
+        ttk.Button(prow, text="Clear", width=6, command=self.clear_photo).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         # 3. options
         f3 = ttk.LabelFrame(left, text=" 3. Test options ", padding=8)
@@ -3423,6 +3565,143 @@ class App(tk.Tk if tk else object):
         self._gidx["pic"] = len(self.photos) - 1
         self.update_art()
         self.scan(auto=True)
+
+    # ------------------------------------------------------------ crop
+    def crop_photo(self, path, parent=None):
+        """Opens a crop/rotate window. Returns the path of the new picture, or None if cancelled."""
+        if not (HAVE_PIL and ImageTk):
+            messagebox.showinfo(APP, "Cropping needs Pillow with Tk support.", parent=parent); return None
+        try:
+            orig = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception as e:
+            messagebox.showerror(APP, f"Couldn't open that picture: {e}", parent=parent); return None
+        st = {"im": orig, "sel": None, "start": None, "out": None}
+        w = tk.Toplevel(parent or self); w.title("Crop photo"); w.configure(bg=PANEL); w.transient(parent or self)
+        tk.Label(w, text="✂ The box shows where the card was found. Adjust it if needed (drag the corners or the box), then press Crop.", bg=PANEL, fg=FG,
+                 font=("TkDefaultFont", 13, "bold"), anchor="w").pack(fill="x", padx=16, pady=(12, 6))
+        CW, CH = 760, 560
+        cv = tk.Canvas(w, width=CW, height=CH, bg="#0d1220", highlightthickness=0, cursor="crosshair"); cv.pack(padx=16)
+        view = {}
+
+        def show():
+            im = st["im"]
+            sc = min(CW / im.width, CH / im.height)
+            dw, dh = max(1, int(im.width * sc)), max(1, int(im.height * sc))
+            view.update(sc=sc, ox=(CW - dw) // 2, oy=(CH - dh) // 2, dw=dw, dh=dh)
+            view["tk"] = ImageTk.PhotoImage(im.resize((dw, dh)))
+            cv.delete("all")
+            cv.create_image(view["ox"], view["oy"], image=view["tk"], anchor="nw")
+            draw_sel()
+
+        def clamp(x, y):
+            return (min(max(x, view["ox"]), view["ox"] + view["dw"]), min(max(y, view["oy"]), view["oy"] + view["dh"]))
+
+        def draw_sel():
+            cv.delete("sel")
+            if not st["sel"]:
+                info.configure(text=f"{st['im'].width} × {st['im'].height} pixels  ·  no box yet (Crop keeps the whole picture)")
+                return
+            x0, y0, x1, y1 = st["sel"]
+            L, T, R, B = view["ox"], view["oy"], view["ox"] + view["dw"], view["oy"] + view["dh"]
+            for r in ((L, T, R, y0), (L, y1, R, B), (L, y0, x0, y1), (x1, y0, R, y1)):     # dim outside
+                cv.create_rectangle(*r, fill="#000000", stipple="gray50", outline="", tags="sel")
+            cv.create_rectangle(x0, y0, x1, y1, outline="#4ea1ff", width=2, tags="sel")
+            for hx, hy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+                cv.create_rectangle(hx - 5, hy - 5, hx + 5, hy + 5, fill="#4ea1ff", outline="white", tags="sel")
+            bx = box_px()
+            info.configure(text=f"Crop: {bx[2] - bx[0]} × {bx[3] - bx[1]} pixels")
+
+        def box_px():
+            x0, y0, x1, y1 = st["sel"]
+            sc, ox, oy = view["sc"], view["ox"], view["oy"]
+            return (int((x0 - ox) / sc), int((y0 - oy) / sc), int(round((x1 - ox) / sc)), int(round((y1 - oy) / sc)))
+
+        def press(e):
+            x, y = clamp(e.x, e.y)
+            if st["sel"]:                                   # grab a corner to resize
+                x0, y0, x1, y1 = st["sel"]
+                for cx, cy, ax, ay in ((x0, y0, x1, y1), (x1, y0, x0, y1), (x0, y1, x1, y0), (x1, y1, x0, y0)):
+                    if abs(e.x - cx) < 12 and abs(e.y - cy) < 12:
+                        st["start"] = (ax, ay); return
+                if x0 < e.x < x1 and y0 < e.y < y1:         # drag the whole box
+                    st["start"] = ("move", e.x, e.y, st["sel"]); return
+            st["start"] = (x, y); st["sel"] = None
+
+        def drag(e):
+            s0 = st["start"]
+            if not s0:
+                return
+            if s0[0] == "move":
+                _, mx, my, (x0, y0, x1, y1) = s0
+                dx = min(max(e.x - mx, view["ox"] - x0), view["ox"] + view["dw"] - x1)
+                dy = min(max(e.y - my, view["oy"] - y0), view["oy"] + view["dh"] - y1)
+                st["sel"] = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+            else:
+                x, y = clamp(e.x, e.y)
+                st["sel"] = (min(s0[0], x), min(s0[1], y), max(s0[0], x), max(s0[1], y))
+            draw_sel()
+
+        def release(e):
+            st["start"] = None
+            if st["sel"] and (st["sel"][2] - st["sel"][0] < 8 or st["sel"][3] - st["sel"][1] < 8):
+                st["sel"] = None
+            draw_sel()
+        cv.bind("<ButtonPress-1>", press); cv.bind("<B1-Motion>", drag); cv.bind("<ButtonRelease-1>", release)
+        info = tk.Label(w, text="", bg=PANEL, fg=MUTED, anchor="w"); info.pack(fill="x", padx=16, pady=(6, 0))
+        bf = tk.Frame(w, bg=PANEL); bf.pack(fill="x", padx=16, pady=(8, 14))
+
+        def rotate(deg):
+            st["im"] = st["im"].rotate(deg, expand=True); st["sel"] = None; show(); auto(quiet=True)
+
+        def reset():
+            st["im"] = orig; st["sel"] = None; show()
+
+        def auto(quiet=False):
+            box = auto_crop_box(st["im"])
+            if not box:
+                if not quiet:
+                    messagebox.showinfo(APP, "Couldn't find the card in this photo. Drag a box around it instead.\n\n"
+                                             "Tip: a plain background that's a different color than the card works best.", parent=w)
+                st["sel"] = None; draw_sel(); return
+            sc, ox, oy = view["sc"], view["ox"], view["oy"]
+            st["sel"] = (ox + box[0] * sc, oy + box[1] * sc, ox + box[2] * sc, oy + box[3] * sc)
+            draw_sel()
+
+        def done():
+            im = st["im"]
+            if st["sel"]:
+                im = im.crop(box_px())
+            out = os.path.join(PHOTO_DIR, f"{datetime.datetime.now():%Y%m%d_%H%M%S_%f}_crop.jpg")
+            try:
+                im.save(out, quality=92)
+            except Exception as e:
+                messagebox.showerror(APP, f"Couldn't save: {e}", parent=w); return
+            st["out"] = out
+            w.destroy()
+        ttk.Button(bf, text="⟲ Rotate left", command=lambda: rotate(90)).pack(side="left")
+        ttk.Button(bf, text="⟳ Rotate right", command=lambda: rotate(-90)).pack(side="left", padx=6)
+        ttk.Button(bf, text="↺ Reset", command=reset).pack(side="left")
+        ttk.Button(bf, text="✨ Auto crop", command=auto).pack(side="left", padx=6)
+        ttk.Button(bf, text="✂ Crop & save", style="Go.TButton", command=done).pack(side="right")
+        ttk.Button(bf, text="Cancel", command=w.destroy).pack(side="right", padx=8)
+        w.bind("<Return>", lambda e: done()); w.bind("<Escape>", lambda e: w.destroy())
+        show()
+        auto(quiet=True)
+        try:
+            w.grab_set()
+        except Exception:
+            pass
+        w.wait_window()
+        return st["out"]
+
+    def crop_test_photo(self):
+        if not self.photos:
+            messagebox.showinfo(APP, "Add a photo first, then you can crop it."); return
+        i = min(self._gidx.get("pic", 0), len(self.photos) - 1)
+        new = self.crop_photo(self.photos[i])
+        if new:
+            self.photos[i] = new; self.photo_src = new
+            self.update_art(); self.save_draft()
 
     def add_photo(self):
         ps = filedialog.askopenfilenames(title="Photos of the SD card (pick one or more)",
@@ -4591,6 +4870,17 @@ class App(tk.Tk if tk else object):
         ttk.Button(rowb, text="📁 Add photo", command=add_files).pack(side="left", fill="x", expand=True)
         ttk.Button(rowb, text="📱 From phone", command=from_phone).pack(side="left", fill="x", expand=True, padx=4)
         rowc = tk.Frame(pf, bg=PANEL); rowc.pack(fill="x", pady=(4, 0))
+        def crop():
+            its = items()
+            if not its:
+                messagebox.showinfo(APP, "Add a photo first.", parent=w); return
+            p = its[idx["i"]]
+            out = self.crop_photo(p, parent=w)
+            if out:
+                lst = keep if p in keep else new
+                lst[lst.index(p)] = out
+                draw()
+        ttk.Button(rowc, text="✂ Crop", command=crop).pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(rowc, text="🔍 Read label", command=read_label).pack(side="left", fill="x", expand=True)
         ttk.Button(rowc, text="🗑 Remove", command=remove).pack(side="left", fill="x", expand=True, padx=4)
         # ---- details (right)
