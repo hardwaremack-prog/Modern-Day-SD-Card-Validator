@@ -45,6 +45,10 @@ h2{font-size:28px;margin:46px 0 6px;letter-spacing:-.5px}h2+p.sub{color:var(--mu
 .cm{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;cursor:pointer;transition:transform .15s,border-color .15s;display:flex;flex-direction:column;gap:10px}
 .cm:hover{transform:translateY(-3px);border-color:#3b5d99}
 .cm .top{display:flex;gap:14px}.cm .top svg{width:74px;flex:none}
+.cm .top .ph{width:74px;height:100px;flex:none;border-radius:8px;overflow:hidden;position:relative;background:#0d1220}
+.cm .top .ph img{width:100%;height:100%;object-fit:cover}.cm .top .ph span{position:absolute;right:3px;bottom:3px;background:#000a;color:#fff;font-size:11px;border-radius:6px;padding:1px 5px}
+.photos{display:flex;gap:10px;overflow-x:auto;margin:16px 0 4px;padding-bottom:6px}.photos a{flex:none}
+.photos img{height:150px;border-radius:10px;border:1px solid var(--line);display:block;background:#0d1220}
 .cm h3{margin:0;font-size:17px;line-height:1.25}.cm .m{color:var(--mut);font-size:13px}
 .tag{display:inline-block;font-weight:800;font-size:12px;padding:3px 9px;border-radius:7px;margin-top:6px}
 .tag.good{background:#123522;color:#6ef0a6}.tag.bad{background:#3d1218;color:#ff8a8a}.tag.warn{background:#3d2a10;color:#ffc56e}
@@ -154,6 +158,7 @@ footer{color:var(--mut);padding:50px 0 40px;text-align:center;font-size:13px}
   <div><b>Destructive whole-card tests only.</b> "Destructive" just means the card's data gets erased. The card isn't harmed, and every bit of it gets checked. Only these tests can be shared. Quick tests, free-space tests and browser tests stay private.</div>
   <div><b>Tamper check.</b> Each result carries a fingerprint. If anyone edits the numbers, the bot rejects it.</div>
   <div><b>Sanity checks.</b> Impossible speeds, sizes that don't add up, or a test that finished too fast all get turned away.</div>
+  <div><b>Real photos.</b> Testers can add photos of the actual card they tested. Only the person who shared a test can add photos to it, and the app removes location info from them first.</div>
   <div><b>Everything is public.</b> Every entry links to its submission and the person who sent it. The raw data is in <a href="cards.json">cards.json</a> for anyone to check.</div>
 </div>
 <footer>The Flash Standard · made with <a href="https://github.com/hardwaremack-prog/Modern-Day-SD-Card-Validator">Modern Day SD Card Validator</a> · open data, open source · results are what people measured with their own readers</footer>
@@ -167,6 +172,7 @@ const GH = "https://github.com/" + REPO;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const num = v => (+v || 0);
 const fmtGB = g => g >= 1000 ? (g / 1000).toFixed(g % 1000 ? 1 : 0) + "TB" : (+g).toString().replace(/\.0+$/, "") + "GB";
+const okPhoto = u => /^https:\/\/(github\.com\/user-attachments\/assets\/[0-9a-f-]+|user-images\.githubusercontent\.com\/[\w./-]+)$/i.test(String(u||""));
 const median = a => { a = a.filter(x => x > 0).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : 0; };
 const price = s => { const m = String(s || "").replace(/,/g, "").match(/\d+(\.\d+)?/); return m ? +m[0] : 0; };
 document.getElementById("chatLink").href = document.getElementById("chatBtn").href = GH + "/discussions";
@@ -217,6 +223,7 @@ function group(rows){
     const pr = g.tests.map(t => price(t.price)).filter(Boolean);
     g.pgb = pr.length ? median(pr) / num(g.labeled_gb) : Infinity;
     g.stores = [...new Set(g.tests.map(t => t.bought_at).filter(Boolean))];
+    g.photos = [...new Set(g.tests.flatMap(t => (t.photos || []).map(u => [u, t])).filter(([u]) => okPhoto(u)).map(([u]) => u))];
     return g;
   });
 }
@@ -238,10 +245,10 @@ function render(){
   if (!gs.length) { el.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing matches.</b>Try another search, or test that card and add it!</div>`; return; }
   el.innerHTML = gs.map((g, i) => { const [cls, txt] = status(g); return `
     <div class="cm" data-k="${esc(g.key)}">
-      <div class="top">${cardSVG(g)}<div><h3>${esc(g.brand)} ${esc(g.model)}</h3><div class="m">${fmtGB(num(g.labeled_gb))} · ${esc(g.claimed_class || "")} ${esc(g.claimed_app || "")}</div><span class="tag ${cls}">${txt}</span></div></div>
+      <div class="top">${g.photos.length ? `<div class="ph"><img src="${esc(g.photos[0])}" alt="Photo of the card" loading="lazy" referrerpolicy="no-referrer"><span>📷 ${g.photos.length}</span></div>` : cardSVG(g)}<div><h3>${esc(g.brand)} ${esc(g.model)}</h3><div class="m">${fmtGB(num(g.labeled_gb))} · ${esc(g.claimed_class || "")} ${esc(g.claimed_app || "")}</div><span class="tag ${cls}">${txt}</span></div></div>
       <div class="bars"><span>Write</span><div class="bar"><i style="width:${Math.min(100, g.w / maxW * 100)}%;background:var(--acc)"></i></div><b>${g.w.toFixed(1)} MB/s</b>
       <span>Read</span><div class="bar"><i style="width:${Math.min(100, g.r / maxW * 100)}%;background:var(--good)"></i></div><b>${g.r.toFixed(1)} MB/s</b></div>
-      <div class="foot"><span>🧪 ${g.tests.length} test${g.tests.length > 1 ? "s" : ""}</span><span>${g.pgb < Infinity ? "$" + g.pgb.toFixed(2) + "/GB" : ""}</span><span>💬 chat</span></div>
+      <div class="foot"><span>🧪 ${g.tests.length} test${g.tests.length > 1 ? "s" : ""}</span><span>${g.pgb < Infinity ? "$" + g.pgb.toFixed(2) + "/GB" : ""}</span><span>${g.photos.length ? "📷 " + g.photos.length + " · " : ""}💬 chat</span></div>
     </div>`; }).join("");
   el.querySelectorAll(".cm").forEach(c => c.onclick = () => openModel(c.dataset.k));
 }
@@ -261,6 +268,7 @@ function openModel(key){
    <div class="head">${cardSVG(g, rib)}<div><h2>${esc(g.brand)} ${esc(g.model)} ${fmtGB(num(g.labeled_gb))}</h2>
    <div style="color:var(--mut)">${esc(g.card_type || "")} · label says ${esc(g.claimed_class || "?")} ${esc(g.claimed_app || "")}</div><span class="tag ${cls}">${txt}</span>
    ${g.stores.length ? `<div style="margin-top:8px;color:#c3cee0">🛒 Bought at: ${g.stores.map(esc).join(", ")}</div>` : ""}</div></div>
+   ${g.photos.length ? `<div class="photos">${g.photos.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Photo of the card" loading="lazy" referrerpolicy="no-referrer"></a>`).join("")}</div>` : ""}
    <div class="kv"><div><b>${g.w.toFixed(1)}</b><span>median write MB/s</span></div><div><b>${g.r.toFixed(1)}</b><span>median read MB/s</span></div>
    <div><b>${best.length ? median(best.map(t => t.iops_read)) : "–"}</b><span>4K read IOPS</span></div><div><b>${g.tests.length}</b><span>full tests</span></div></div>
    <div class="tbl"><table><thead><tr><th>Date</th><th>Result</th><th>Real size</th><th>Write</th><th>Read</th><th>Class</th><th>Bought</th><th>By</th></tr></thead><tbody>
