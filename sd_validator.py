@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.2"
+VERSION = "2.3"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -3442,8 +3442,11 @@ class App(tk.Tk if tk else object):
         self.tree.bind("<Shift-MouseWheel>", lambda e: self.tree.xview_scroll(-1 if e.delta > 0 else 1, "units"))
         self.tree.bind("<Shift-Button-4>", lambda e: self.tree.xview_scroll(-3, "units"))
         self.tree.bind("<Shift-Button-5>", lambda e: self.tree.xview_scroll(3, "units"))
-        self.tree.bind("<Button-6>", lambda e: self.tree.xview_scroll(-3, "units"))
-        self.tree.bind("<Button-7>", lambda e: self.tree.xview_scroll(3, "units"))
+        try:                                    # sideways wheel / trackpad (newer Tk only; older Tk says no)
+            self.tree.bind("<Button-6>", lambda e: self.tree.xview_scroll(-3, "units"))
+            self.tree.bind("<Button-7>", lambda e: self.tree.xview_scroll(3, "units"))
+        except tk.TclError:
+            pass
         self.tree.tag_configure("F", foreground="#ff7a7a")
         self.tree.tag_configure("ok", foreground="#a6f0c0")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_entry())
