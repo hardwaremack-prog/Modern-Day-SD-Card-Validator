@@ -21,6 +21,20 @@ NUM_FIELDS = ["labeled_gb", "shows_gb", "free_gb", "written_gb", "verified_gb", 
               "iops_read", "iops_write", "passes", "duration_min"]
 
 
+MAX_PHOTOS = 6
+PHOTO_RE = re.compile(r"https://(?:github\.com/user-attachments/assets/[0-9a-fA-F-]{20,}"
+                      r"|user-images\.githubusercontent\.com/[\w./-]+?\.(?:png|jpe?g|gif|webp))(?=[\s)\"'<>]|$)")
+
+
+def find_photos(text):
+    """Images people dragged into the post (GitHub hosts them)."""
+    out = []
+    for u in PHOTO_RE.findall(text or ""):
+        if u not in out:
+            out.append(u)
+    return out
+
+
 def share_check(payload):
     body = {k: v for k, v in payload.items() if k != "check"}
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
@@ -96,10 +110,47 @@ def clean(p):
     return out
 
 
+def write_out(status, msg, close):
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as f:
+            f.write(f"status={status}\n")
+            f.write(f"close={'yes' if close else 'no'}\n")
+            f.write(f"message<<EOF_MSG_7d1\n{msg}\nEOF_MSG_7d1\n")
+    print(status)
+    print(msg)
+
+
+def add_photos(ev):
+    """Someone commented on a shared card's post. If it's the person who shared it and they added photos, save them."""
+    issue, comment = ev["issue"], ev["comment"]
+    who = (comment.get("user") or {}).get("login", "")
+    if who != (issue.get("user") or {}).get("login") or (comment.get("user") or {}).get("type") == "Bot":
+        return write_out("", "", False)                 # only the tester can add photos; stay quiet otherwise
+    new = find_photos(comment.get("body"))
+    if not new:
+        return write_out("", "", False)
+    db = json.load(open(DB, encoding="utf-8")) if os.path.exists(DB) else []
+    entry = next((c for c in db if c.get("issue") == issue.get("number")), None)
+    if not entry:
+        return write_out("", "", False)
+    have = entry.get("photos") or []
+    added = [u for u in new if u not in have][:max(0, MAX_PHOTOS - len(have))]
+    if not added:
+        return write_out("noop", f"📷 This card already has the most photos allowed ({MAX_PHOTOS}).", False)
+    entry["photos"] = have + added
+    with open(DB, "w", encoding="utf-8") as f:
+        json.dump(db, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+    write_out("ok", f"📷 Added {len(added)} photo(s) to this card on the community page. Thanks!", False)
+
+
 def main():
     ev_path = os.environ.get("GITHUB_EVENT_PATH")
     if ev_path:
         ev = json.load(open(ev_path, encoding="utf-8"))
+        if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
+            return add_photos(ev)
         issue = ev["issue"]
     else:  # local test: python add_card.py issue.json
         issue = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -128,6 +179,9 @@ def main():
         status = "ok"
         entry = clean(payload)
         entry.update({"submitted_by": user, "issue": num, "added": datetime.date.today().isoformat()})
+        photos = find_photos(body.replace(m.group(0), ""))[:MAX_PHOTOS]
+        if photos:
+            entry["photos"] = photos
         db.insert(0, entry)
         with open(DB, "w", encoding="utf-8") as f:
             json.dump(db, f, indent=1, ensure_ascii=False)
@@ -135,15 +189,11 @@ def main():
         size = f"{entry['labeled_gb']:g} GB"
         msg = (f"✅ **Added!** {entry['brand']} {entry['model']} {size} - {entry['verdict']} (grade {entry['grade']}).\n\n"
                f"Write {entry['write_avg']} MB/s · read {entry['read_avg']} MB/s. Thanks for helping everyone buy real cards!\n\n"
+               + (f"📷 {len(photos)} photo(s) added.\n\n" if photos else
+                  "📷 Want to add a photo of the card? Drag it into a comment here and it'll be added.\n\n") +
                f"It will show up on the community page in a minute or two: "
                f"https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/")
-    out = os.environ.get("GITHUB_OUTPUT")
-    if out:
-        with open(out, "a", encoding="utf-8") as f:
-            f.write(f"status={status}\n")
-            f.write(f"message<<EOF_MSG_7d1\n{msg}\nEOF_MSG_7d1\n")
-    print(status)
-    print(msg)
+    write_out(status, msg, True)
 
 
 if __name__ == "__main__":
