@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.0"
+VERSION = "2.1"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -3427,15 +3427,23 @@ class App(tk.Tk if tk else object):
         self.cat_count = ttk.Label(top, text="", style="Muted.TLabel"); self.cat_count.pack(side="left", padx=12)
         cols = ("date", "grade", "nick", "brand", "label", "real", "write", "read", "class", "verdict")
         heads = ("Tested", "Grade", "Nickname", "Brand", "Label", "Verified", "Write", "Read", "Class", "Verdict")
-        widths = (118, 50, 120, 80, 58, 72, 60, 60, 90, 200)
+        widths = (118, 50, 140, 90, 58, 72, 60, 60, 110, 420)
         frame = ttk.Frame(t, style="Bg.TFrame"); frame.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
         frame.rowconfigure(0, weight=1); frame.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
         for c, h, w in zip(cols, heads, widths):
-            self.tree.heading(c, text=h); self.tree.column(c, width=w, minwidth=40, anchor="w", stretch=(c == "verdict"))
+            self.tree.heading(c, text=h); self.tree.column(c, width=w, minwidth=40, anchor="w", stretch=False)
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
+        hsb = ttk.Scrollbar(frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew"); sb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="we")
+        # Shift + mouse wheel (or a sideways wheel/trackpad) also scrolls left and right
+        self.tree.bind("<Shift-MouseWheel>", lambda e: self.tree.xview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.tree.bind("<Shift-Button-4>", lambda e: self.tree.xview_scroll(-3, "units"))
+        self.tree.bind("<Shift-Button-5>", lambda e: self.tree.xview_scroll(3, "units"))
+        self.tree.bind("<Button-6>", lambda e: self.tree.xview_scroll(-3, "units"))
+        self.tree.bind("<Button-7>", lambda e: self.tree.xview_scroll(3, "units"))
         self.tree.tag_configure("F", foreground="#ff7a7a")
         self.tree.tag_configure("ok", foreground="#a6f0c0")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_entry())
