@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.1"
+VERSION = "2.2"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -3548,11 +3548,34 @@ class App(tk.Tk if tk else object):
         canvas.delete("all")
         cw, ch = int(canvas["width"]), int(canvas["height"])
         img = None
+        zs = getattr(self, "_zoom", {}).get(key)
+        src = path if path is not None else id(pil)
         try:
             if HAVE_PIL and ImageTk:
-                im = pil if pil is not None else Image.open(path)
-                im = ImageOps.exif_transpose(im) if pil is None else im
-                im = im.copy(); im.thumbnail((cw, ch))
+                cache = getattr(self, "_zcache", {}).get(key)
+                if cache and cache[0] == src:
+                    full = cache[1]
+                else:
+                    full = pil if pil is not None else ImageOps.exif_transpose(Image.open(path))
+                    full.load()
+                    self.__dict__.setdefault("_zcache", {})[key] = (src, full)
+                if not zs or zs["src"] != src:                  # new picture: start un-zoomed
+                    zs = {"src": src, "z": 1.0, "cx": 0.5, "cy": 0.5}
+                    self.__dict__.setdefault("_zoom", {})[key] = zs
+                W, H = full.size
+                s0 = min(cw / W, ch / H)
+                if zs["z"] <= 1.001:
+                    im = full.copy(); im.thumbnail((cw, ch))
+                else:
+                    sc = s0 * zs["z"]
+                    vw, vh = min(W, cw / sc), min(H, ch / sc)
+                    cx = min(max(zs["cx"] * W, vw / 2), W - vw / 2)
+                    cy = min(max(zs["cy"] * H, vh / 2), H - vh / 2)
+                    zs["cx"], zs["cy"] = cx / W, cy / H
+                    box = (int(cx - vw / 2), int(cy - vh / 2), int(cx + vw / 2), int(cy + vh / 2))
+                    im = full.crop(box).resize((max(1, int((box[2] - box[0]) * sc)), max(1, int((box[3] - box[1]) * sc))),
+                                               Image.LANCZOS if zs["z"] < 3 else Image.BILINEAR)
+                zs.update(W=W, H=H, s0=s0)
                 img = ImageTk.PhotoImage(im)
             elif path and path.lower().endswith((".png", ".gif")):
                 img = tk.PhotoImage(file=path)
@@ -3563,8 +3586,88 @@ class App(tk.Tk if tk else object):
         if img:
             self._imgrefs[key] = img
             canvas.create_image(cw // 2, ch // 2, image=img)
+            if zs and zs["z"] > 1.001:
+                canvas.create_rectangle(4, 4, 52, 22, fill="#101828", outline="")
+                canvas.create_text(28, 13, text=f"{zs['z'] * 100:.0f}%", fill="white", font=("TkDefaultFont", 8))
         else:
             canvas.create_text(cw // 2, ch // 2, text="No picture", fill=MUTED)
+
+    def attach_zoom(self, canvas, key, redraw, viewer=True):
+        """Scroll wheel zooms the photo (around the pointer), drag moves it, double-click opens it big."""
+        def zoom(e, notch):
+            zs = getattr(self, "_zoom", {}).get(key)
+            if not zs or "W" not in zs:
+                return
+            cw, ch = int(canvas["width"]), int(canvas["height"])
+            old = zs["z"]
+            new = min(8.0, max(1.0, old * (1.25 if notch > 0 else 0.8)))
+            if new == old:
+                return
+            # keep the spot under the pointer in place
+            sc = zs["s0"] * old
+            W, H = zs["W"], zs["H"]
+            vw, vh = min(W, cw / sc), min(H, ch / sc)
+            px = zs["cx"] * W - vw / 2 + (e.x - (cw - min(cw, W * sc)) / 2) / sc
+            py = zs["cy"] * H - vh / 2 + (e.y - (ch - min(ch, H * sc)) / 2) / sc
+            sc2 = zs["s0"] * new
+            vw2, vh2 = min(W, cw / sc2), min(H, ch / sc2)
+            fx, fy = e.x / cw, e.y / ch
+            zs["z"] = new
+            zs["cx"] = (px - vw2 * (fx - 0.5)) / W
+            zs["cy"] = (py - vh2 * (fy - 0.5)) / H
+            redraw()
+
+        def wheel(e):
+            zoom(e, 1 if e.delta > 0 else -1)
+            return "break"
+        canvas.bind("<MouseWheel>", wheel)
+        canvas.bind("<Button-4>", lambda e: (zoom(e, 1), "break")[1])
+        canvas.bind("<Button-5>", lambda e: (zoom(e, -1), "break")[1])
+        drag = {}
+
+        def press(e):
+            drag.clear()
+            tags = canvas.gettags("current")
+            if any(t.endswith(("_prev", "_next")) or t.startswith("arr") for t in tags):
+                return
+            drag.update(x=e.x, y=e.y)
+
+        def move(e):
+            zs = getattr(self, "_zoom", {}).get(key)
+            if not drag or not zs or zs["z"] <= 1.001:
+                return
+            sc = zs["s0"] * zs["z"]
+            zs["cx"] -= (e.x - drag["x"]) / sc / zs["W"]
+            zs["cy"] -= (e.y - drag["y"]) / sc / zs["H"]
+            drag.update(x=e.x, y=e.y)
+            canvas.configure(cursor="fleur")
+            redraw()
+        canvas.bind("<ButtonPress-1>", press, add="+")
+        canvas.bind("<B1-Motion>", move, add="+")
+        canvas.bind("<ButtonRelease-1>", lambda e: canvas.configure(cursor=""), add="+")
+        if viewer:
+            canvas.bind("<Double-Button-1>", lambda e: self.view_photo(key))
+
+    def view_photo(self, key):
+        """Big window for the photo that's showing, with the same zoom."""
+        cache = getattr(self, "_zcache", {}).get(key)
+        if not cache:
+            return
+        w = tk.Toplevel(self); w.title("Photo - scroll to zoom, drag to move"); w.configure(bg=PANEL)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        cv = tk.Canvas(w, width=min(1100, sw - 120), height=min(800, sh - 160), bg="#0d1220", highlightthickness=0)
+        cv.pack(padx=10, pady=10)
+        tk.Label(w, text="Scroll the wheel to zoom in and out · drag to move around · Esc to close", bg=PANEL, fg=MUTED).pack(pady=(0, 10))
+        vkey = f"view_{key}"
+        src, im = cache
+        self.__dict__.setdefault("_zoom", {}).pop(vkey, None)
+
+        def redraw():
+            self._show_on(cv, vkey, pil=im)
+        self.attach_zoom(cv, vkey, redraw, viewer=False)
+        cv.bind("<Double-Button-1>", lambda e: (self._zoom.pop(vkey, None), redraw()))
+        w.bind("<Escape>", lambda e: w.destroy())
+        redraw()
 
     # ------------------------------------------------ autosave
     def _draft_vars(self):
@@ -3618,6 +3721,10 @@ class App(tk.Tk if tk else object):
     # ------------------------------------------------ picture gallery (◀ ▶)
     def _gallery(self, canvas, key, items):
         """items: file paths and/or PIL images. Draws the current one with ◀ ▶ buttons."""
+        self.__dict__.setdefault("_gitems", {})[key] = (canvas, items)
+        if key not in self.__dict__.setdefault("_zbound", set()):
+            self._zbound.add(key)
+            self.attach_zoom(canvas, key, lambda k=key: self._gallery(*self._gitems[k][:1], k, self._gitems[k][1]))
         if not items:
             self._show_on(canvas, key)
             return
@@ -4954,12 +5061,7 @@ class App(tk.Tk if tk else object):
                 cv.create_text(130, 160, text="No photos yet.\nAdd one below.", fill=MUTED, justify="center")
                 return
             idx["i"] %= len(its)
-            try:
-                im = ImageOps.exif_transpose(Image.open(its[idx["i"]])).convert("RGB"); im.thumbnail((260, 300))
-                refs["im"] = ImageTk.PhotoImage(im)
-                cv.create_image(130, 150, image=refs["im"])
-            except Exception:
-                cv.create_text(130, 150, text=os.path.basename(its[idx["i"]]), fill=MUTED)
+            self._show_on(cv, "edit", path=its[idx["i"]])
             cv.create_text(130, 312, text=f"{idx['i'] + 1} / {len(its)}", fill=MUTED)
             if len(its) > 1:
                 for x, d in ((14, -1), (246, 1)):
@@ -5012,6 +5114,7 @@ class App(tk.Tk if tk else object):
             if col:
                 color["c"] = col; cbtn.configure(bg=col); got.append("color")
             messagebox.showinfo(APP, ("Filled in: " + ", ".join(got)) if got else (note or "Couldn't read the label in that photo."), parent=w)
+        self.attach_zoom(cv, "edit", lambda: draw())
         rowb = tk.Frame(pf, bg=PANEL); rowb.pack(fill="x", pady=(8, 0))
         ttk.Button(rowb, text="📁 Add photo", command=add_files).pack(side="left", fill="x", expand=True)
         ttk.Button(rowb, text="📱 From phone", command=from_phone).pack(side="left", fill="x", expand=True, padx=4)
