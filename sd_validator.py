@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.4"
+VERSION = "2.5"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -2835,6 +2835,51 @@ def build_share(row, res):
     return p
 
 
+def fetch_public_rows(timeout=10):
+    """The public database right now (tries the website, then GitHub directly)."""
+    import urllib.request
+    for url in (COMMUNITY_PAGE + "cards.json?t=" + str(int(time.time())), RAW_BASE + "docs/cards.json"):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": APP})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                rows = json.loads(r.read().decode("utf-8"))
+            if isinstance(rows, list):
+                return rows
+        except Exception:
+            continue
+    return None
+
+
+def find_share_issue(test_id, timeout=10):
+    """The GitHub post a test was shared in, even before the website catches up."""
+    import urllib.request
+    if not re.fullmatch(r"[0-9a-f]{32}", test_id or ""):
+        return None
+    url = ("https://api.github.com/search/issues?q=" + urllib.parse.quote(f"repo:{COMMUNITY_REPO} {test_id} in:body") + "&per_page=5")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": APP, "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            items = json.loads(r.read().decode("utf-8")).get("items") or []
+        for it in items:
+            if (it.get("title") or "").startswith("[card-result]"):
+                return int(it["number"])
+    except Exception:
+        pass
+    return None
+
+
+def removal_url(rows):
+    """Ready-made post asking the bot to take these tests out of the public database."""
+    names = ", ".join(f"{r['brand'] or 'Card'} {r['model'] or ''} {(r['labeled_gb'] or 0):g} GB".replace("  ", " ") for r in rows[:3])
+    title = f"[card-remove] {names}" + (f" +{len(rows) - 3} more" if len(rows) > 3 else "")
+    body = ("Sent from **Modern Day SD Card Validator**.\n\n"
+            "👉 Press **Create** to remove these tests from the community database. "
+            "Only the person who shared a test can remove it.\n\n"
+            "```json\n" + json.dumps({"remove": [r["test_id"] for r in rows]}, indent=1) + "\n```\n")
+    return (f"https://github.com/{COMMUNITY_REPO}/issues/new?title=" + urllib.parse.quote(title[:200])
+            + "&body=" + urllib.parse.quote(body))
+
+
 def share_photo_copies(row, limit=4):
     """Copies of a card's photos that are safe to post: smaller, and with location and camera info removed."""
     out = []
@@ -3351,14 +3396,14 @@ class App(tk.Tk if tk else object):
                                      "Tick '⚠ Full-card test' in Test options and run the card again. It erases the card's data "
                                      "(it doesn't harm the card) and checks 100% of it, so the community gets the most trustworthy results.")
             return
-        pub = next((p for p in (getattr(self, "public", None) or []) if p.get("test_id") and p.get("test_id") == r["test_id"]), None)
-        if pub and pub.get("issue"):                    # already in the public database: just send photos
+        issue = self.public_issue(r)
+        if issue:                                       # already in the public database: just send photos
             photos = share_photo_copies(r)
             if not photos:
                 messagebox.showinfo(APP, "This card is already in the public database.\n\n"
                                          "To add photos, press '✏ Edit details & photos', add some, then press Share again.")
                 return
-            webbrowser.open(f"https://github.com/{COMMUNITY_REPO}/issues/{int(pub['issue'])}#new_comment_field")
+            webbrowser.open(f"https://github.com/{COMMUNITY_REPO}/issues/{int(issue)}#new_comment_field")
             self.photo_helper(photos, already=True)
             return
         if ask and not messagebox.askyesno(APP, "Share this result with the community card database on GitHub?\n\n"
@@ -3371,6 +3416,31 @@ class App(tk.Tk if tk else object):
         self.catalog.update(rid, shared="sent " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M") + " (press ⟳ Sync to confirm)")
         if photos:
             self.photo_helper(photos)
+
+    def public_issue(self, r):
+        """Which public post holds this test? Checks what's loaded, then asks the internet (no Sync needed)."""
+        tid = r["test_id"]
+        if not tid:
+            return None
+        pub = next((p for p in (getattr(self, "public", None) or []) if p.get("test_id") == tid), None)
+        if pub is None:
+            self.configure(cursor="watch"); self.update_idletasks()
+            try:
+                rows = fetch_public_rows()
+                if rows is not None:
+                    self.public = rows
+                    pub = next((p for p in rows if p.get("test_id") == tid), None)
+                if pub is None and (r["shared"] or ""):                # shared, but the website hasn't caught up yet
+                    n = find_share_issue(tid)
+                    if n:
+                        return n
+            finally:
+                self.configure(cursor="")
+        if pub and pub.get("issue"):
+            if not (r["shared"] or "").startswith("✓"):
+                self.catalog.update(r["id"], shared="✓ in public database")
+            return int(pub["issue"])
+        return None
 
     def photo_helper(self, photos, already=False):
         """Small window showing which photos to drag into the GitHub page."""
@@ -3430,7 +3500,7 @@ class App(tk.Tk if tk else object):
         widths = (118, 50, 140, 90, 58, 72, 60, 60, 110, 420)
         frame = ttk.Frame(t, style="Bg.TFrame"); frame.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
         frame.rowconfigure(0, weight=1); frame.columnconfigure(0, weight=1)
-        self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
+        self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended")
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h); self.tree.column(c, width=w, minwidth=40, anchor="w", stretch=False)
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
@@ -3450,6 +3520,7 @@ class App(tk.Tk if tk else object):
         self.tree.tag_configure("F", foreground="#ff7a7a")
         self.tree.tag_configure("ok", foreground="#a6f0c0")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_entry())
+        self.tree.bind("<Delete>", lambda e: self.delete_entry())
         self.tree.bind("<Double-1>", lambda e: self.open_entry_report())
         det = ttk.Frame(t, style="Panel.TFrame", padding=10); det.grid(row=2, column=1, sticky="ns", padx=(10, 0), pady=(8, 0))
         self.det_img = tk.Canvas(det, width=220, height=300, bg="#0d1220", highlightthickness=0)
@@ -4967,6 +5038,8 @@ class App(tk.Tk if tk else object):
         for r in self.catalog.all():
             if r["test_id"] and r["test_id"] in ids and r["shared"] != "✓ in public database":
                 self.catalog.update(r["id"], shared="✓ in public database"); marked += 1
+            elif r["test_id"] and r["test_id"] not in ids and (r["shared"] or "").startswith(("✓", "removal sent")):
+                self.catalog.update(r["id"], shared="removed from public database")
         pending = self.pending_shares()
         self.sync_lbl.configure(text=f"☁ Public database: {len(self.public)} cards · synced {datetime.datetime.now():%H:%M}"
                                      + (f" · {marked} of yours confirmed" if marked else ""))
@@ -4983,7 +5056,7 @@ class App(tk.Tk if tk else object):
     def pending_shares(self):
         out = []
         for r in self.catalog.all():
-            if not r["full_test"] or (r["shared"] or "").startswith("✓"):
+            if not r["full_test"] or (r["shared"] or "").startswith(("✓", "removal", "removed")):
                 continue
             try:
                 if not shareable(json.loads(r["result_json"] or "{}")):
@@ -5220,11 +5293,44 @@ class App(tk.Tk if tk else object):
             open_path(r["report_path"])
 
     def delete_entry(self):
-        r = self.sel()
-        if r and messagebox.askyesno(APP, f"Delete test #{r['id']} ({r['nickname'] or r['brand']}) and its report and pictures?"):
-            self.catalog.delete(r["id"])
+        ids = [int(i) for i in self.tree.selection() if not i.startswith("p")]
+        if not ids:
+            messagebox.showinfo(APP, "Pick one or more of your cards in the list first (Ctrl-click or Shift-click to pick several).")
+            return
+        rows = [self.catalog.get(i) for i in ids]
+        rows = [r for r in rows if r]
+        shared = [r for r in rows if r["test_id"] and (r["shared"] or "")]
+        w = tk.Toplevel(self); w.title("Delete"); w.configure(bg=PANEL); w.transient(self); w.resizable(False, False)
+        what = (f"{rows[0]['nickname'] or rows[0]['brand'] or 'this card'}" if len(rows) == 1 else f"{len(rows)} tests")
+        tk.Label(w, text=f"🗑 Delete {what}?", bg=PANEL, fg=FG, font=("TkDefaultFont", 14, "bold"), anchor="w").pack(fill="x", padx=18, pady=(14, 8))
+        local = tk.BooleanVar(value=True)
+        public = tk.BooleanVar(value=False)
+        ttk.Checkbutton(w, text="Delete from my catalog on this computer (with its report and pictures)", variable=local).pack(anchor="w", padx=18)
+        if shared:
+            ttk.Checkbutton(w, text=f"Also remove {'it' if len(shared) == 1 else f'{len(shared)} shared tests'} from the public database "
+                                    "(The Flash Standard)", variable=public).pack(anchor="w", padx=18, pady=(6, 0))
+            tk.Label(w, text="Your browser opens a ready-made post; press Create and a bot removes it in a minute or two.",
+                     bg=PANEL, fg=MUTED, anchor="w", wraplength=520, justify="left").pack(fill="x", padx=40)
+        tk.Label(w, text="This can't be undone.", bg=PANEL, fg="#ff9a9a", anchor="w").pack(fill="x", padx=18, pady=(10, 0))
+        b = tk.Frame(w, bg=PANEL); b.pack(fill="x", padx=18, pady=(10, 16))
+
+        def go():
+            if not local.get() and not public.get():
+                w.destroy(); return
+            if public.get() and shared:
+                webbrowser.open(removal_url(shared))
+                if not local.get():
+                    for r in shared:
+                        self.catalog.update(r["id"], shared="removal sent " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+            if local.get():
+                for r in rows:
+                    self.catalog.delete(r["id"])
+                self.det_txt.delete("1.0", "end"); self.det_img.delete("all")
+            w.destroy()
             self.refresh_catalog()
-            self.det_txt.delete("1.0", "end"); self.det_img.delete("all")
+        ttk.Button(b, text="🗑 Delete", style="Stop.TButton", command=go).pack(side="right")
+        ttk.Button(b, text="Cancel", command=w.destroy).pack(side="right", padx=8)
+        w.bind("<Escape>", lambda e: w.destroy())
 
     def retest(self):
         r = self.sel()
