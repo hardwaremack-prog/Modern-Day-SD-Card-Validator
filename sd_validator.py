@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "1.9"
+VERSION = "2.0"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -1251,6 +1251,23 @@ BRAND_COLORS = {"sandisk": "#c4122f", "samsung": "#1b5fa8", "lexar": "#222222", 
 _MODEL_COLORS = {"extreme pro": "#1a1a1a", "extreme": "#d4a017", "ultra": "#9aa0a6", "high endurance": "#e9e9e9",
                  "evo plus": "#e85d24", "evo select": "#2e8b57", "pro plus": "#1f4fa3", "pro endurance": "#ffffff",
                  "canvas select plus": "#d71920", "canvas go! plus": "#e88a1a", "play": "#3c3c3c", "purple": "#6b2fa0"}
+
+
+STORES = ["Amazon", "Walmart", "Best Buy", "Micro Center", "Costco", "Target", "eBay", "AliExpress", "Temu", "B&H Photo",
+          "Newegg", "Staples", "Sam's Club", "Adorama", "Office Depot"]
+
+
+def fmt_price(s):
+    """'9.99' -> '$9.99'. Leaves anything with its own currency or words alone."""
+    s = (s or "").strip()
+    m = re.fullmatch(r"\$?\s*(\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?", s)          # 1,299.99
+    if m:
+        return f"${int(m.group(1).replace(',', '')):,}.{(m.group(2) or '0').ljust(2, '0')}"
+    m = re.fullmatch(r"\$?\s*(\d{1,6})(?:[.,](\d{1,2}))?", s)
+    if not m:
+        return s
+    cents = (m.group(2) or "0").ljust(2, "0")
+    return f"${int(m.group(1)):,}.{cents}"
 
 
 def std_size_gb(nbytes):
@@ -2818,6 +2835,32 @@ def build_share(row, res):
     return p
 
 
+def share_photo_copies(row, limit=4):
+    """Copies of a card's photos that are safe to post: smaller, and with location and camera info removed."""
+    out = []
+    if not HAVE_PIL:
+        return out
+    d = os.path.join(CATALOG_DIR, "share_photos")
+    os.makedirs(d, exist_ok=True)
+    for f in os.listdir(d):                     # only the current card's photos in this folder
+        try:
+            os.remove(os.path.join(d, f))
+        except OSError:
+            pass
+    name = "".join(ch for ch in (row["nickname"] or row["brand"] or "card") if ch.isalnum() or ch in "-_ ")[:30].strip() or "card"
+    for n, src in enumerate([p for p in row_photos(row) if os.path.exists(p)][:limit], 1):
+        try:
+            im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
+            im.thumbnail((1600, 1600))
+            clean = Image.new("RGB", im.size); clean.paste(im)          # fresh picture: no hidden info carried over
+            dst = os.path.join(d, f"{name} photo {n}.jpg".replace(" ", "_"))
+            clean.save(dst, "JPEG", quality=88)
+            out.append(dst)
+        except Exception:
+            pass
+    return out
+
+
 def share_url(payload):
     gb = payload["labeled_gb"]
     size = f"{gb:g} GB" if gb else "? GB"
@@ -2829,6 +2872,8 @@ def share_url(payload):
             f"**{payload['brand']} {payload['model']} {size}** · {payload['verdict']} · grade {payload['grade']}  \n"
             f"Write {payload['write_avg']} MB/s · Read {payload['read_avg']} MB/s · "
             f"verified {payload['verified_gb']} GB · bad {payload['bad_mib']} MiB\n\n"
+            "📷 **Add a photo of the card:** drag it into this box (above or below the result block) and wait for it "
+            "to upload, then press Create.\n\n"
             "Please don't edit the block below - edited results are rejected.\n\n"
             "```json\n" + json.dumps(payload, indent=1) + "\n```\n")
     return (f"https://github.com/{COMMUNITY_REPO}/issues/new?title=" + urllib.parse.quote(title)
@@ -3171,9 +3216,13 @@ class App(tk.Tk if tk else object):
         lab = [("Nickname", "nickname"), ("Brand", "brand"), ("Model / line", "model"), ("Label size (GB)", "labeled_gb")]
         for i, (txt, key) in enumerate(lab):
             ttk.Label(form, text=txt, style="Panel.TLabel").grid(row=i, column=0, sticky="w", pady=2)
-            e = ttk.Entry(form, textvariable=self.v[key], width=20)
+            if key in ("brand", "model"):
+                e = self.remember_entry(form, self.v[key], key, 20, brand_var=self.v["brand"] if key == "model" else None)
+                e.bind("<<ComboboxSelected>>", lambda ev: self.schedule_art())
+            else:
+                e = ttk.Entry(form, textvariable=self.v[key], width=20)
             e.grid(row=i, column=1, sticky="we", pady=2)
-            e.bind("<KeyRelease>", lambda ev: self.schedule_art())
+            e.bind("<KeyRelease>", lambda ev: self.schedule_art(), add="+")
         ttk.Label(form, text="Label speed", style="Panel.TLabel").grid(row=4, column=0, sticky="w", pady=2)
         cb = ttk.Combobox(form, textvariable=self.v["claimed_class"], values=CLAIM_OPTIONS, width=17, state="readonly")
         cb.grid(row=4, column=1, sticky="w"); cb.bind("<<ComboboxSelected>>", lambda e: self.schedule_art())
@@ -3185,7 +3234,9 @@ class App(tk.Tk if tk else object):
         self.color_btn.grid(row=6, column=1, sticky="w", pady=2)
         for i, (txt, key) in enumerate((("Bought at", "bought_at"), ("Price paid", "price"), ("Notes", "notes"))):
             ttk.Label(form, text=txt, style="Panel.TLabel").grid(row=7 + i, column=0, sticky="w", pady=2)
-            ttk.Entry(form, textvariable=self.v[key], width=20).grid(row=7 + i, column=1, sticky="we", pady=2)
+            e = (self.remember_entry(form, self.v[key], key, 20) if key == "bought_at" else
+                 self.price_entry(form, self.v[key], 20) if key == "price" else ttk.Entry(form, textvariable=self.v[key], width=20))
+            e.grid(row=7 + i, column=1, sticky="we", pady=2)
 
         pic = ttk.Frame(row, style="Panel.TFrame"); pic.pack(side="left", padx=(10, 0))
         self.pic_canvas = tk.Canvas(pic, width=130, height=175, bg="#0d1220", highlightthickness=0)
@@ -3300,12 +3351,55 @@ class App(tk.Tk if tk else object):
                                      "Tick '⚠ Full-card test' in Test options and run the card again. It erases the card's data "
                                      "(it doesn't harm the card) and checks 100% of it, so the community gets the most trustworthy results.")
             return
+        pub = next((p for p in (getattr(self, "public", None) or []) if p.get("test_id") and p.get("test_id") == r["test_id"]), None)
+        if pub and pub.get("issue"):                    # already in the public database: just send photos
+            photos = share_photo_copies(r)
+            if not photos:
+                messagebox.showinfo(APP, "This card is already in the public database.\n\n"
+                                         "To add photos, press '✏ Edit details & photos', add some, then press Share again.")
+                return
+            webbrowser.open(f"https://github.com/{COMMUNITY_REPO}/issues/{int(pub['issue'])}#new_comment_field")
+            self.photo_helper(photos, already=True)
+            return
         if ask and not messagebox.askyesno(APP, "Share this result with the community card database on GitHub?\n\n"
                                                 "Your browser opens a ready-made post. Press 'Create' there to send it "
-                                                "(needs a free GitHub account).\nNo names, serial numbers or photos are sent."):
+                                                "(needs a free GitHub account).\nNo names or serial numbers are sent. "
+                                                "Photos are only included if you drag them in (location info is removed first)."):
             return
+        photos = share_photo_copies(r)
         webbrowser.open(share_url(build_share(r, res)))
         self.catalog.update(rid, shared="sent " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M") + " (press ⟳ Sync to confirm)")
+        if photos:
+            self.photo_helper(photos)
+
+    def photo_helper(self, photos, already=False):
+        """Small window showing which photos to drag into the GitHub page."""
+        w = tk.Toplevel(self); w.title("Add your photos"); w.configure(bg=PANEL); w.attributes("-topmost", True)
+        tk.Label(w, text="📷 Add your photos to the post", bg=PANEL, fg=FG, font=("TkDefaultFont", 14, "bold"),
+                 anchor="w").pack(fill="x", padx=18, pady=(14, 4))
+        steps = ("1.  Press '📂 Show the photos' below. A folder opens with them.\n"
+                 + ("2.  Drag them into the comment box on the GitHub page that just opened.\n"
+                    "3.  Wait until they finish uploading, then press 'Comment'.\n"
+                    "The bot adds them to your card on the community page."
+                    if already else
+                    "2.  Drag them into the big text box on the GitHub page that just opened.\n"
+                    "3.  Wait until they finish uploading, then press 'Create'.\n"
+                    "Forgot? You can add photos later as a comment on your post."))
+        tk.Label(w, text=steps, bg=PANEL, fg="#c9d6ea", justify="left", anchor="w", font=("TkDefaultFont", 11)).pack(fill="x", padx=18)
+        row = tk.Frame(w, bg=PANEL); row.pack(padx=18, pady=10, anchor="w")
+        refs = []
+        for p in photos:
+            try:
+                im = Image.open(p); im.thumbnail((140, 140)); ph = ImageTk.PhotoImage(im); refs.append(ph)
+                tk.Label(row, image=ph, bg=PANEL).pack(side="left", padx=4)
+            except Exception:
+                pass
+        w._refs = refs
+        tk.Label(w, text="These copies are made smaller, and location and camera info is removed.", bg=PANEL, fg=MUTED,
+                 anchor="w").pack(fill="x", padx=18)
+        b = tk.Frame(w, bg=PANEL); b.pack(fill="x", padx=18, pady=(10, 16))
+        ttk.Button(b, text="📂 Show the photos", style="Go.TButton", command=lambda: open_path(os.path.dirname(photos[0]))).pack(side="left")
+        ttk.Button(b, text="Done", command=w.destroy).pack(side="right")
 
     # ------------------------------------------------------ catalog tab
     def _build_catalog(self):
@@ -3369,7 +3463,7 @@ class App(tk.Tk if tk else object):
                 "model": self.v["model"].get().strip(), "labeled_gb": gb,
                 "claimed_class": self.v["claimed_class"].get(), "claimed_app": app if app in ("A1", "A2") else "",
                 "color": self.color, "notes": self.v["notes"].get().strip(),
-                "bought_at": self.v["bought_at"].get().strip(), "price": self.v["price"].get().strip()}
+                "bought_at": self.v["bought_at"].get().strip(), "price": fmt_price(self.v["price"].get())}
 
     def target_path(self):
         val = self.drive_var.get()
@@ -3565,6 +3659,50 @@ class App(tk.Tk if tk else object):
         self._gidx["pic"] = len(self.photos) - 1
         self.update_art()
         self.scan(auto=True)
+
+    # ------------------------------------------------------------ remembered typing
+    def suggestions(self, key, brand=""):
+        """Things typed before (most used first), plus common names."""
+        counts = {}
+        try:
+            for r in self.catalog.all():
+                v = (r[key] or "").strip()
+                if v and (key != "model" or not brand or (r["brand"] or "").strip().lower() == brand.strip().lower()):
+                    counts[v] = counts.get(v, 0) + 1
+        except Exception:
+            pass
+        out = sorted(counts, key=lambda v: (-counts[v], v.lower()))
+        extra = {"brand": [b for b, _ in LABEL_BRANDS], "model": LABEL_MODELS, "bought_at": STORES}.get(key, [])
+        low = {v.lower() for v in out}
+        return out + [v for v in extra if v.lower() not in low]
+
+    def remember_entry(self, parent, var, key, width=20, brand_var=None):
+        """An entry box that offers what you've typed before, and finishes words as you type."""
+        cb = ttk.Combobox(parent, textvariable=var, width=width - 3)
+
+        def values():
+            return self.suggestions(key, brand_var.get() if brand_var is not None else "")
+        cb.configure(postcommand=lambda: cb.configure(values=values()))
+
+        def typed(e):
+            if e.keysym in ("BackSpace", "Delete", "Left", "Right", "Up", "Down", "Home", "End", "Return", "Tab",
+                            "Escape", "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
+                return
+            text = cb.get()
+            if not text or cb.index("insert") != len(text):
+                return
+            for v in values():
+                if v.lower().startswith(text.lower()) and len(v) > len(text):
+                    cb.set(v)
+                    cb.icursor(len(text)); cb.selection_range(len(text), "end")
+                    break
+        cb.bind("<KeyRelease>", typed, add="+")
+        return cb
+
+    def price_entry(self, parent, var, width=20):
+        e = ttk.Entry(parent, textvariable=var, width=width)
+        e.bind("<FocusOut>", lambda ev: var.set(fmt_price(var.get())))
+        return e
 
     # ------------------------------------------------------------ crop
     def crop_photo(self, path, parent=None):
@@ -4892,7 +5030,13 @@ class App(tk.Tk if tk else object):
             tk.Label(ff, text=txt, bg=PANEL, fg=FG, anchor="w").grid(row=i, column=0, sticky="w", pady=3)
             val = r.get(k)
             V[k] = tk.StringVar(value=(f"{val:g}" if k == "labeled_gb" and val else (val or "")))
-            ttk.Entry(ff, textvariable=V[k], width=34).grid(row=i, column=1, sticky="we", pady=3)
+            if k in ("brand", "model", "bought_at"):
+                e = self.remember_entry(ff, V[k], k, 34, brand_var=V.get("brand") if k == "model" else None)
+            elif k == "price":
+                e = self.price_entry(ff, V[k], 34)
+            else:
+                e = ttk.Entry(ff, textvariable=V[k], width=34)
+            e.grid(row=i, column=1, sticky="we", pady=3)
         n = len(fields)
         tk.Label(ff, text="Label speed", bg=PANEL, fg=FG, anchor="w").grid(row=n, column=0, sticky="w", pady=3)
         V["claimed_class"] = tk.StringVar(value=r.get("claimed_class") or "Unknown")
@@ -4926,6 +5070,7 @@ class App(tk.Tk if tk else object):
                 messagebox.showerror(APP, "The size on the label should be a number, like 64.", parent=w); return
             app = V["claimed_app"].get()
             f = {k: V[k].get().strip() for k in ("nickname", "brand", "model", "bought_at", "price", "claimed_class")}
+            f["price"] = fmt_price(f["price"])
             f.update(labeled_gb=gb, claimed_app=app if app in ("A1", "A2") else "", color=color["c"],
                      notes=notes.get("1.0", "end").strip())
             try:
@@ -4935,6 +5080,9 @@ class App(tk.Tk if tk else object):
             close()
             self.refresh_catalog(select=rid)
             self.show_entry()
+            if new and (r.get("shared") or "").startswith("✓") and messagebox.askyesno(
+                    APP, "This card is in the public database. Send the new photos there too?"):
+                self.share(rid)
         ttk.Button(bf, text="💾 Save", style="Go.TButton", command=save).pack(side="right")
         ttk.Button(bf, text="Cancel", command=close).pack(side="right", padx=8)
         w.protocol("WM_DELETE_WINDOW", close)
