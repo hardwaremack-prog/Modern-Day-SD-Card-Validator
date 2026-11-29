@@ -121,11 +121,66 @@ def write_out(status, msg, close):
     print(msg)
 
 
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def remove_cards(test_ids, user, assoc, db):
+    """Takes cards out of the database. Only the person who shared a card (or the repo owner) can remove it."""
+    removed, refused = [], []
+    for tid in test_ids:
+        for c in [c for c in db if c.get("test_id") == tid]:
+            if c.get("submitted_by") == user or assoc in TRUSTED:
+                db.remove(c); removed.append(c)
+            else:
+                refused.append(c)
+    return removed, refused
+
+
+def save_db(db):
+    with open(DB, "w", encoding="utf-8") as f:
+        json.dump(db, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+
+
+def removal_issue(issue):
+    """Issue titled [card-remove]: the app sends this when you delete a shared card."""
+    user = (issue.get("user") or {}).get("login", "")
+    db = json.load(open(DB, encoding="utf-8")) if os.path.exists(DB) else []
+    ids = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{32}\b", issue.get("body") or "")))[:50]
+    if not ids:
+        return write_out("rejected", "❌ I couldn't find which test to remove. Please use the app's Delete button.", True)
+    removed, refused = remove_cards(ids, user, issue.get("author_association", ""), db)
+    if removed:
+        save_db(db)
+    msg = ""
+    if removed:
+        msg += "🗑 Removed from the community database: " + ", ".join(
+            f"{c.get('brand', '')} {c.get('model', '')} {c.get('labeled_gb', 0):g} GB".strip() for c in removed) + "\n\n"
+    if refused:
+        msg += f"⚠ {len(refused)} test(s) weren't removed: only the person who shared a test can remove it.\n\n"
+    if not removed and not refused:
+        msg += "Nothing to remove: that test isn't in the database (maybe it was already removed).\n\n"
+    write_out("ok" if removed else "noop", msg.strip(), True)
+
+
 def add_photos(ev):
     """Someone commented on a shared card's post. If it's the person who shared it and they added photos, save them."""
     issue, comment = ev["issue"], ev["comment"]
     who = (comment.get("user") or {}).get("login", "")
-    if who != (issue.get("user") or {}).get("login") or (comment.get("user") or {}).get("type") == "Bot":
+    if (comment.get("user") or {}).get("type") == "Bot":
+        return write_out("", "", False)
+    body = (comment.get("body") or "").strip()
+    if re.match(r"^/(remove|delete)\b", body, re.I):      # "/remove" on your own post takes the card out
+        db = json.load(open(DB, encoding="utf-8")) if os.path.exists(DB) else []
+        ids = [c["test_id"] for c in db if c.get("issue") == issue.get("number") and c.get("test_id")]
+        removed, refused = remove_cards(ids, who, comment.get("author_association", ""), db)
+        if removed:
+            save_db(db)
+            return write_out("ok", "🗑 Removed this card from the community database.", False)
+        if refused:
+            return write_out("noop", "⚠ Only the person who shared this test can remove it.", False)
+        return write_out("noop", "This card isn't in the database anymore.", False)
+    if who != (issue.get("user") or {}).get("login"):
         return write_out("", "", False)                 # only the tester can add photos; stay quiet otherwise
     new = find_photos(comment.get("body"))
     if not new:
@@ -154,6 +209,8 @@ def main():
         issue = ev["issue"]
     else:  # local test: python add_card.py issue.json
         issue = json.load(open(sys.argv[1], encoding="utf-8"))
+    if (issue.get("title") or "").startswith("[card-remove]"):
+        return removal_issue(issue)
     body = issue.get("body") or ""
     user = (issue.get("user") or {}).get("login", "someone")
     num = issue.get("number", 0)
