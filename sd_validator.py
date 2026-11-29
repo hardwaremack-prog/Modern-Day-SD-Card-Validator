@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.5"
+VERSION = "2.6"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -2874,7 +2874,7 @@ def removal_url(rows):
     title = f"[card-remove] {names}" + (f" +{len(rows) - 3} more" if len(rows) > 3 else "")
     body = ("Sent from **Modern Day SD Card Validator**.\n\n"
             "👉 Press **Create** to remove these tests from the community database. "
-            "Only the person who shared a test can remove it.\n\n"
+            "Only the database owner can remove tests; anyone else's request goes to the owner for review.\n\n"
             "```json\n" + json.dumps({"remove": [r["test_id"] for r in rows]}, indent=1) + "\n```\n")
     return (f"https://github.com/{COMMUNITY_REPO}/issues/new?title=" + urllib.parse.quote(title[:200])
             + "&body=" + urllib.parse.quote(body))
@@ -2919,8 +2919,8 @@ def share_url(payload):
             f"verified {payload['verified_gb']} GB · bad {payload['bad_mib']} MiB\n\n"
             "📷 **Add a photo of the card:** drag it into this box (above or below the result block) and wait for it "
             "to upload, then press Create.\n\n"
-            "Please don't edit the block below - edited results are rejected.\n\n"
-            "```json\n" + json.dumps(payload, indent=1) + "\n```\n")
+            "<details><summary>Test data (please don't edit: edited results are rejected)</summary>\n\n"
+            "```json\n" + json.dumps(payload, indent=1) + "\n```\n\n</details>\n")
     return (f"https://github.com/{COMMUNITY_REPO}/issues/new?title=" + urllib.parse.quote(title)
             + "&body=" + urllib.parse.quote(body))
 
@@ -3532,7 +3532,7 @@ class App(tk.Tk if tk else object):
         ttk.Button(bb, text="Open report", command=self.open_entry_report).pack(side="left")
         ttk.Button(bb, text="Retest", command=self.retest).pack(side="left", padx=4)
         ttk.Button(bb, text="⬆ Share", command=lambda: self.sel() and self.share(self.sel()["id"], ask=True)).pack(side="left")
-        ttk.Button(bb, text="Delete", command=self.delete_entry).pack(side="right")
+        ttk.Button(bb, text="🗑 Delete / Remove", command=self.delete_entry).pack(side="right")
 
     # --------------------------------------------------------- helpers
     def meta(self):
@@ -5299,7 +5299,8 @@ class App(tk.Tk if tk else object):
             return
         rows = [self.catalog.get(i) for i in ids]
         rows = [r for r in rows if r]
-        shared = [r for r in rows if r["test_id"] and (r["shared"] or "")]
+        pub_ids = {p.get("test_id") for p in (getattr(self, "public", None) or [])}
+        shared = [r for r in rows if r["test_id"] and ((r["shared"] or "") or r["test_id"] in pub_ids)]
         w = tk.Toplevel(self); w.title("Delete"); w.configure(bg=PANEL); w.transient(self); w.resizable(False, False)
         what = (f"{rows[0]['nickname'] or rows[0]['brand'] or 'this card'}" if len(rows) == 1 else f"{len(rows)} tests")
         tk.Label(w, text=f"🗑 Delete {what}?", bg=PANEL, fg=FG, font=("TkDefaultFont", 14, "bold"), anchor="w").pack(fill="x", padx=18, pady=(14, 8))
@@ -5309,7 +5310,8 @@ class App(tk.Tk if tk else object):
         if shared:
             ttk.Checkbutton(w, text=f"Also remove {'it' if len(shared) == 1 else f'{len(shared)} shared tests'} from the public database "
                                     "(The Flash Standard)", variable=public).pack(anchor="w", padx=18, pady=(6, 0))
-            tk.Label(w, text="Your browser opens a ready-made post; press Create and a bot removes it in a minute or two.",
+            tk.Label(w, text="Your browser opens a ready-made post; press Create. Only the database owner can remove cards: "
+                             "the owner's removals happen in a minute or two, anyone else's become a request for the owner to review.",
                      bg=PANEL, fg=MUTED, anchor="w", wraplength=520, justify="left").pack(fill="x", padx=40)
         tk.Label(w, text="This can't be undone.", bg=PANEL, fg="#ff9a9a", anchor="w").pack(fill="x", padx=18, pady=(10, 0))
         b = tk.Frame(w, bg=PANEL); b.pack(fill="x", padx=18, pady=(10, 16))
