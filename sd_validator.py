@@ -31,7 +31,7 @@ except Exception:
     ImageTk = None
 
 APP = "Modern Day SD Card Validator"
-VERSION = "2.6"
+VERSION = "2.7"
 RAW_BASE = "https://raw.githubusercontent.com/hardwaremack-prog/Modern-Day-SD-Card-Validator/main/"
 COMMUNITY_REPO = "hardwaremack-prog/Modern-Day-SD-Card-Validator"
 COMMUNITY_PAGE = "https://hardwaremack-prog.github.io/Modern-Day-SD-Card-Validator/"
@@ -4752,13 +4752,27 @@ class App(tk.Tk if tk else object):
             time.sleep(0.3)
 
     def poll(self):
+        """Handles messages from background work. One bad message must never stop the others."""
         try:
-            while True:
-                m = self.q.get_nowait()
-                self.handle(m)
-        except queue.Empty:
-            pass
-        self.after(150, self.poll)
+            for _ in range(200):
+                try:
+                    m = self.q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self.handle(m)
+                except Exception:
+                    err = traceback.format_exc()
+                    try:
+                        os.makedirs(CATALOG_DIR, exist_ok=True)
+                        with open(os.path.join(CATALOG_DIR, "error_log.txt"), "a", encoding="utf-8") as f:
+                            f.write(f"--- {datetime.datetime.now():%Y-%m-%d %H:%M:%S} v{VERSION} ({m.get('type')})\n{err}\n")
+                    except Exception:
+                        pass
+                    if m.get("type") == "public":
+                        self._syncing = False
+        finally:
+            self.after(150, self.poll)
 
     def handle(self, m):
         t = m["type"]
@@ -5009,10 +5023,15 @@ class App(tk.Tk if tk else object):
 
     # ------------------------------------------------ public database sync
     def sync_public(self, silent=True):
-        if getattr(self, "_syncing", False):
-            return
+        if not silent:
+            self._sync_loud = True                      # the person asked: always show them the result
+        if getattr(self, "_syncing", False) and time.time() - getattr(self, "_sync_started", 0) < 30:
+            self.sync_lbl.configure(text="☁ Syncing… (already on it)")
+            return                                      # the sync already running will report back
         self._syncing = True
+        self._sync_started = time.time()
         self.sync_lbl.configure(text="☁ Syncing…")
+        self.configure(cursor="watch") if not silent else None
 
         def work():
             import urllib.request
@@ -5027,6 +5046,10 @@ class App(tk.Tk if tk else object):
 
     def _public_result(self, m):
         self._syncing = False
+        self.configure(cursor="")
+        if getattr(self, "_sync_loud", False):
+            m = dict(m, silent=False)
+            self._sync_loud = False
         if m.get("error"):
             self.sync_lbl.configure(text="☁ Couldn't reach the public database")
             if not m["silent"]:
@@ -5050,7 +5073,10 @@ class App(tk.Tk if tk else object):
             self.pending_btn.pack_forget()
         self.refresh_catalog()
         if not m["silent"]:
-            messagebox.showinfo(APP, f"Synced! The public database has {len(self.public)} card results."
+            removed = sum(1 for r in self.catalog.all() if (r["shared"] or "") == "removed from public database")
+            messagebox.showinfo(APP, f"Synced! The public database has {len(self.public)} card result(s)."
+                                     + (f"\n{marked} of your tests confirmed in it." if marked else "")
+                                     + (f"\n{removed} of your tests are marked as removed from it." if removed else "")
                                      + (f"\n{len(pending)} of your full tests aren't in it yet." if pending else ""))
 
     def pending_shares(self):
