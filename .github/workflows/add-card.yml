@@ -3,6 +3,8 @@ name: Add card to community database
 on:
   issues:
     types: [opened]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: write
@@ -14,7 +16,7 @@ concurrency:
 
 jobs:
   add-card:
-    if: startsWith(github.event.issue.title, '[card-result]')
+    if: startsWith(github.event.issue.title, '[card-result]') && github.event.issue.pull_request == null
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +35,7 @@ jobs:
           git config user.name "card-database-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/cards.json
-          git commit -m "Add card result from issue #${{ github.event.issue.number }}"
+          git commit -m "Update card database from issue #${{ github.event.issue.number }}"
           for i in 1 2 3 4 5; do
             git pull --rebase && git push && break
             sleep 5
@@ -48,4 +50,6 @@ jobs:
           REASON: ${{ steps.check.outputs.status == 'ok' && 'completed' || 'not planned' }}
         run: |
           gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY" --body "$MSG"
-          gh issue close "$NUM" --repo "$GITHUB_REPOSITORY" --reason "$REASON"
+          if [ "${{ steps.check.outputs.close }}" = "yes" ]; then
+            gh issue close "$NUM" --repo "$GITHUB_REPOSITORY" --reason "$REASON"
+          fi
